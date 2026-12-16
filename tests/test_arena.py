@@ -1,0 +1,118 @@
+import asyncio
+
+import httpx
+import pytest
+
+from arena.client import split_think, stream_chat
+from arena.config import Config, ModelSpec, Provider, RunSettings
+from arena.judge import parse_verdict
+from arena.client import Completion
+from arena.race import Entry, combine, pick_best, race
+from arena.tasks import auto_grade, load_tasks
+
+from fake_server import make_transport
+
+GOOD_SUMMARY = """- Checkout was degraded for 47 minutes on Dec 9 after a payments-api deploy.
+- Root cause: the database connection pool was raised to 80 per pod, exceeding Postgres's 1,500 connection limit at full scale.
+- About 2,300 customers saw failed checkouts, costing an estimated $86,000; no data was lost.
+- The team fixed it by rolling back the release after scaling down failed.
+- Main follow-up: put PgBouncer in front of pg-east-1 so pods share a bounded pool."""
+
+BAD_SUMMARY = "Here is a summary: there was an outage and it got fixed."
+
+
+def cfg_with(models: list[ModelSpec], judge: ModelSpec | None = None) -> Config:
+    providers = {"fw": Provider("fw", "https://fake.test/v1", api_key="k", api_key_env="FIREWORKS_API_KEY")}
+    return Config(providers, models, judge, RunSettings(max_tokens=512, temperature=0.0, timeout_s=10))
+
+
+def test_stream_chat_parses_answer_reasoning_usage_and_cost():
+    spec = ModelSpec("A", "fw", "model-a", price_in=1.0, price_out=2.0)
+    cfg = cfg_with([spec])
+    seen = []
+
+    async def go():
+        async with httpx.AsyncClient(transport=make_transport({"model-a": "hello world"}, reasoning="hmm")) as client:
+            return await stream_chat(client, cfg.providers["fw"], spec, [{"role": "user", "content": "hi"}],
+                                     max_tokens=10, temperature=0, timeout_s=5,
+                                     on_event=lambda kind, text: seen.append(kind))
+
+    out = asyncio.run(go())
+    assert out.error is None
+    assert out.answer == "hello world"
+    assert out.reasoning == "hmm"
+    assert out.ttft_s is not None and out.first_answer_s is not None
+    assert (out.prompt_tokens, out.completion_tokens) == (1000, 200)
+    assert out.cost_usd == pytest.approx((1000 * 1.0 + 200 * 2.0) / 1e6)
+    assert seen[0] == "reasoning" and "answer" in seen
+    assert not out.tokens_estimated
+
+
+def test_missing_key_is_reported_not_sent():
+    spec = ModelSpec("A", "fw", "model-a")
+    provider = Provider("fw", "https://fake.test/v1", api_key=None, api_key_env="FIREWORKS_API_KEY")
+
+    async def go():
+        async with httpx.AsyncClient(transport=make_transport({})) as client:
+            return await stream_chat(client, provider, spec, [], max_tokens=1, temperature=0, timeout_s=1)
+
+    assert "FIREWORKS_API_KEY" in asyncio.run(go()).error
+
+
+def test_http_error_is_captured():
+    spec = ModelSpec("A", "fw", "nope")
+    cfg = cfg_with([spec])
+
+    async def go():
+        async with httpx.AsyncClient(transport=make_transport({})) as client:
+            return await stream_chat(client, cfg.providers["fw"], spec, [], max_tokens=1, temperature=0, timeout_s=1)
+
+    assert asyncio.run(go()).error.startswith("HTTP 404")
+
+
+def test_split_think():
+    assert split_think("<think>plan</think>\nAnswer") == ("Answer", "<think>plan</think>")
+
+
+def test_tasks_load_and_summary_rubric_separates_good_from_bad(tmp_path):
+    tasks = load_tasks()
+    assert set(tasks) == {"coding", "reasoning", "summarizing"}
+    task = tasks["summarizing"]
+    good = auto_grade(task, GOOD_SUMMARY, tmp_path / "good")
+    bad = auto_grade(task, BAD_SUMMARY, tmp_path / "bad")
+    assert good.score >= 90, good.checks
+    assert bad.score < 30
+
+
+def test_parse_verdict():
+    assert parse_verdict('Sure. {"score": 8, "reason": "ok"}') == (8.0, "ok")
+    assert parse_verdict('{"score": 14}')[0] == 10.0
+    assert parse_verdict("no json")[0] is None
+
+
+def test_combine_and_best_pick():
+    assert combine(80, 6) == 70.0
+    assert combine(80, None) == 80
+    fast_ok = Entry(Completion("fast", "m1", "fw", total_s=2.0), quality=85)
+    slow_top = Entry(Completion("slow", "m2", "fw", total_s=9.0), quality=92)
+    fast_bad = Entry(Completion("faster", "m3", "fw", total_s=1.0), quality=40)
+    assert pick_best([fast_ok, slow_top, fast_bad]) == "fast"
+
+
+def test_race_end_to_end(tmp_path, monkeypatch):
+    import arena.race as race_mod
+
+    monkeypatch.setattr(race_mod, "RUNS_DIR", tmp_path)
+    models = [ModelSpec("Good", "fw", "good"), ModelSpec("Bad", "fw", "bad")]
+    judge = ModelSpec("judge", "fw", "judge-model")
+    cfg = cfg_with(models, judge)
+    transport = make_transport({"good": GOOD_SUMMARY, "bad": BAD_SUMMARY}, judge_reply='{"score": 9, "reason": "fine"}')
+    events = []
+    result = asyncio.run(race(cfg, load_tasks()["summarizing"], models, transport=transport,
+                              on_event=lambda label, kind, payload: events.append((label, kind))))
+    by = {e.completion.label: e for e in result.entries}
+    assert by["Good"].quality > by["Bad"].quality
+    assert by["Good"].judge_score == 9.0
+    assert result.best == "Good"
+    assert (tmp_path / result.folder.split("/")[-1] / "results.json").exists()
+    assert ("Good", "start") in events and ("Good", "graded") in events

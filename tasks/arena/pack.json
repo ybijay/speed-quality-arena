@@ -1,0 +1,38 @@
+{
+  "pack": "arena",
+  "version": "0.1.0",
+  "description": "Tasks written for the Speed vs Quality Arena, in GenBench's test-pack format.",
+  "tests": [
+    {
+      "id": "incident_summary",
+      "name": "Summarizing: Incident Report for Executives",
+      "description": "Gives a ~500-word incident report about a checkout outage and asks for a 5-bullet executive summary under 120 words.",
+      "goal": "Five short bullets that state the duration, the customer and revenue impact, the connection-pool root cause, the rollback fix and the PgBouncer follow-up.",
+      "pass": {"accuracy": 70},
+      "category": "summarizing",
+      "difficulty": "easy",
+      "tags": ["summarizing", "instruction-following"],
+      "prompt_file": "prompts/incident_summary.md",
+      "extract": {"kind": "whole"},
+      "rubric": {
+        "accuracy": [
+          {"expect": "States the 47-minute duration", "check": "regex", "pattern": "47\\s*(min|minutes)", "flags": "i", "points": 15},
+          {"expect": "States how many customers were affected (about 2,300)", "check": "regex", "pattern": "2[,.]?300|2\\.3\\s*k", "flags": "i", "points": 15},
+          {"expect": "States the revenue impact ($86,000)", "check": "regex", "pattern": "86[,.]?000|86\\s*k", "flags": "i", "points": 10},
+          {"expect": "Names the connection pool / connection limit as the root cause", "check": "regex", "pattern": "connection", "flags": "i", "points": 20},
+          {"expect": "Says the fix was a rollback", "check": "regex", "pattern": "roll(ed)?\\s*-?back", "flags": "i", "points": 20},
+          {"expect": "Names PgBouncer as the main follow-up", "check": "regex", "pattern": "pgbouncer", "flags": "i", "points": 20}
+        ],
+        "quality": [
+          {"expect": "Exactly five bullets", "check": "all_of", "points": 40, "of": [
+            {"check": "regex", "pattern": "^\\s*[-*•] ", "flags": "m", "min_matches": 5},
+            {"check": "not_regex", "pattern": "(^\\s*[-*•] .*\\n?){6,}", "flags": "m"}
+          ]},
+          {"expect": "No headings or preamble", "check": "not_regex", "pattern": "\\A\\s*(#|\\*\\*|here|summary|executive)", "flags": "i", "points": 20},
+          {"expect": "At least 40 words (not empty bullets)", "check": "word_count", "tiers": [{"min_words": 40, "points": 20}, {"min_words": 20, "points": 10}]},
+          {"expect": "Under 120 words", "check": "not_regex", "pattern": "\\A(\\S+\\s+){120,}", "points": 20}
+        ]
+      }
+    }
+  ]
+}

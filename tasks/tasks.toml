@@ -1,0 +1,18 @@
+# The tasks the arena offers. Each one points at a GenBench-format test, so it carries its own
+# prompt and automatic grading rubric. pack = "genbench:<name>" uses a pack built into GenBench;
+# a plain path is relative to this folder.
+
+[coding]
+title = "Coding: Streamlit HTML job parser"
+pack = "genbench:core"
+test = "python_streamlit_job_parser"
+
+[reasoning]
+title = "Reasoning: predict a Python script's output"
+pack = "genbench:code-reasoning"
+test = "code_trace_python"
+
+[summarizing]
+title = "Summarizing: incident report for executives"
+pack = "arena"
+test = "incident_summary"

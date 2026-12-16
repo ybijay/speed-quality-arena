@@ -1,0 +1,147 @@
+"""Command line: list tasks and models, and run a race with a live view in the terminal."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+import typer
+from rich.console import Console
+from rich.live import Live
+from rich.table import Table
+
+from arena.client import Completion
+from arena.config import ConfigError, load_config
+from arena.race import Entry, RaceResult, race
+from arena.tasks import load_tasks
+
+app = typer.Typer(add_completion=False, help="Speed vs Quality Arena: race one prompt across open-weight models.")
+console = Console()
+
+
+@app.command("tasks")
+def list_tasks() -> None:
+    """List the tasks you can race."""
+    for key, task in load_tasks().items():
+        console.print(f"[bold]{key}[/]  {task.title}\n    {task.test.goal}")
+
+
+@app.command("models")
+def list_models() -> None:
+    """List configured models, and whether each one's provider is ready."""
+    cfg = load_config()
+    table = Table("label", "provider", "model", "$/1M in", "$/1M out", "status")
+    for spec in cfg.models:
+        provider = cfg.provider_for(spec)
+        if not spec.enabled:
+            status = "[dim]disabled[/]"
+        elif provider.api_key_env and not provider.api_key:
+            status = f"[red]needs {provider.api_key_env}[/]"
+        else:
+            status = "[green]ready[/]"
+        table.add_row(spec.label, spec.provider, spec.model, f"{spec.price_in:g}", f"{spec.price_out:g}", status)
+    console.print(table)
+
+
+def _fmt(value: float | None, unit: str = "", digits: int = 2) -> str:
+    return "-" if value is None else f"{value:.{digits}f}{unit}"
+
+
+class LiveBoard:
+    def __init__(self, labels: list[str]):
+        self.state = {label: {"status": "waiting", "chars": 0, "start": None} for label in labels}
+        self.done: dict[str, Completion] = {}
+        self.graded: dict[str, Entry] = {}
+
+    def on_event(self, label: str, kind: str, payload: object) -> None:
+        row = self.state[label]
+        if kind == "start":
+            row["status"], row["start"] = "sending", payload
+        elif kind in ("reasoning", "answer"):
+            row["status"] = "thinking" if kind == "reasoning" else "answering"
+            row["chars"] += len(str(payload))
+        elif kind == "done":
+            assert isinstance(payload, Completion)
+            self.done[label] = payload
+            row["status"] = "[red]error[/]" if payload.error else "grading"
+        elif kind == "graded":
+            assert isinstance(payload, Entry)
+            self.graded[label] = payload
+            if not payload.completion.error:
+                row["status"] = "[green]done[/]"
+
+    def render(self) -> Table:
+        table = Table("model", "status", "chars", "TTFT", "tok/s", "total", title="Race")
+        for label, row in self.state.items():
+            c = self.done.get(label)
+            elapsed = time.perf_counter() - row["start"] if row["start"] and not c else None
+            table.add_row(
+                label, row["status"], str(row["chars"]),
+                _fmt(c.ttft_s if c else None, "s"),
+                _fmt(c.tokens_per_sec if c else None, "", 1),
+                _fmt(c.total_s if c else elapsed, "s", 1),
+            )
+        return table
+
+
+def scoreboard(result: RaceResult) -> Table:
+    table = Table("model", "quality", "rubric", "judge", "TTFT", "tok/s", "total", "cost", title=f"Results: {result.title}")
+    ordered = sorted(result.entries, key=lambda e: (e.quality is None, -(e.quality or 0)))
+    for e in ordered:
+        c = e.completion
+        name = f"[bold green]{c.label} ★[/]" if c.label == result.best else c.label
+        if c.error:
+            table.add_row(name, f"[red]{c.error[:60]}[/]", "", "", "", "", "", "")
+            continue
+        table.add_row(
+            name, _fmt(e.quality, "", 1), _fmt(e.auto_score, "", 1), _fmt(e.judge_score, "/10", 1),
+            _fmt(c.ttft_s, "s"), _fmt(c.tokens_per_sec, "", 1) + ("~" if c.tokens_estimated else ""),
+            _fmt(c.total_s, "s", 1), f"${c.cost_usd:.4f}",
+        )
+    return table
+
+
+@app.command("race")
+def run_race(
+    task: str = typer.Argument(..., help="Task key, see `arena tasks`"),
+    model: list[str] = typer.Option(None, "--model", "-m", help="Only these models (label or id); repeatable"),
+    no_judge: bool = typer.Option(False, "--no-judge", help="Skip the LLM judge; use the rubric score alone"),
+) -> None:
+    """Race one task across the configured models."""
+    try:
+        cfg = load_config()
+        tasks = load_tasks()
+    except ConfigError as exc:
+        raise typer.BadParameter(str(exc))
+    if task not in tasks:
+        raise typer.BadParameter(f"unknown task '{task}'; choose from {', '.join(tasks)}")
+    if model:
+        specs = []
+        for key in model:
+            spec = cfg.find(key)
+            if spec is None:
+                raise typer.BadParameter(f"no model matches '{key}'")
+            specs.append(spec)
+    else:
+        specs = [s for s in cfg.models if s.enabled]
+
+    board = LiveBoard([s.label for s in specs])
+    with Live(board.render(), console=console, refresh_per_second=8) as live:
+
+        def on_event(label: str, kind: str, payload: object) -> None:
+            board.on_event(label, kind, payload)
+            live.update(board.render())
+
+        result = asyncio.run(race(cfg, tasks[task], specs, use_judge=not no_judge, on_event=on_event))
+
+    console.print(scoreboard(result))
+    if result.best:
+        console.print(f"Best pick for this task: [bold green]{result.best}[/] (fastest within "
+                      f"90% of the top quality score)")
+    if result.judge_cost_usd:
+        console.print(f"Judge cost: ${result.judge_cost_usd:.4f}")
+    console.print(f"Saved to {result.folder}")
+
+
+if __name__ == "__main__":
+    app()

@@ -1,0 +1,36 @@
+[project]
+name = "speed-quality-arena"
+version = "0.1.0"
+description = "Race the same prompt across open-weight models and see speed next to quality."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    # Test packs and automatic grading come from GenBench, pinned to a known commit.
+    "genbench @ git+https://github.com/ybijay/genbench@09ef53f9ec23ee9a0d91d9181894ae363a0e9f48",
+    "httpx>=0.27",
+    "rich>=13",
+    "typer>=0.12",
+    "python-dotenv>=1.0",
+]
+
+[project.scripts]
+arena = "arena.cli:app"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/arena"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

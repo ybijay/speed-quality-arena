@@ -1,0 +1,78 @@
+"""LLM-as-judge with an open-weight model: one 0-10 score per answer, against the task's stated goal."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+
+import httpx
+
+from arena.client import stream_chat
+from arena.config import Config
+from arena.tasks import Task
+
+JUDGE_PROMPT = """You are grading one answer to a task. Be strict and consistent.
+
+TASK GIVEN TO THE MODEL:
+<<<
+{prompt}
+>>>
+
+WHAT A GOOD ANSWER DOES:
+{goal}
+
+THE ANSWER TO GRADE:
+<<<
+{answer}
+>>>
+
+Score it from 0 to 10: 10 = fully correct, follows every instruction, nothing to fix; 7 = correct with minor
+issues; 4 = partly correct or ignores instructions; 0 = wrong, empty or off-task. Judge correctness and
+instruction-following, not length or style.
+
+Reply with only a JSON object: {{"score": <0-10>, "reason": "<one sentence>"}}"""
+
+MAX_PROMPT_CHARS = 12000
+MAX_ANSWER_CHARS = 16000
+
+
+@dataclass
+class Verdict:
+    score: float | None  # 0-10, None when the judge failed
+    reason: str
+    cost_usd: float = 0.0
+
+
+def parse_verdict(text: str) -> tuple[float | None, str]:
+    for match in re.finditer(r"\{.*?\}", text, re.DOTALL):
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("score"), (int, float)):
+            return max(0.0, min(10.0, float(data["score"]))), str(data.get("reason", ""))
+    return None, f"judge reply had no score: {text[:120]!r}"
+
+
+async def judge(client: httpx.AsyncClient, cfg: Config, task: Task, answer: str) -> Verdict:
+    if cfg.judge is None:
+        return Verdict(None, "no judge configured")
+    if not answer.strip():
+        return Verdict(0.0, "empty answer")
+    prompt = JUDGE_PROMPT.format(
+        prompt=task.prompt[:MAX_PROMPT_CHARS], goal=task.test.goal, answer=answer[:MAX_ANSWER_CHARS]
+    )
+    result = await stream_chat(
+        client,
+        cfg.provider_for(cfg.judge),
+        cfg.judge,
+        [{"role": "user", "content": prompt}],
+        max_tokens=2048,
+        temperature=0.0,
+        timeout_s=cfg.run.timeout_s,
+    )
+    if result.error:
+        return Verdict(None, f"judge error: {result.error}", result.cost_usd)
+    score, reason = parse_verdict(result.answer)
+    return Verdict(score, reason, result.cost_usd)

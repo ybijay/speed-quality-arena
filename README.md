@@ -1,0 +1,64 @@
+# Speed vs Quality Arena
+
+Leaderboards tell you which model is smartest. They don't tell you which model is **good enough for
+your task** at the speed and cost you need. The arena answers that: pick a task, and it races the same
+prompt across several open-weight models at once, then shows time to first token, tokens per second,
+total time, a quality score and the cost of the run, side by side, and names the best pick.
+
+Built by Bijay for the Fireworks Ultra-fast Buildathon (Indie track, open-weight models only).
+
+## How it scores
+
+- **Speed**, measured on the client as a user feels it: time to first token (any token, reasoning
+  included), tokens per second from the first token to the end, and total time.
+- **Quality**, 0 to 100: half from automatic checks in the task's rubric (regexes, JSON schemas,
+  Python syntax checks; generated code is never run), half from an open-weight model acting as judge
+  (0 to 10). With `--no-judge` the rubric score stands alone.
+- **Cost**, from the token counts the server reports and the prices in `arena.toml`.
+- **Best pick**: the fastest model whose quality is at least 90% of the top score in that race.
+
+## Setup (Windows, macOS or Linux)
+
+You need [uv](https://docs.astral.sh/uv/). On Windows, in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+git clone https://github.com/ybijay/speed-quality-arena.git
+cd speed-quality-arena
+uv sync
+copy .env.example .env    # then put your Fireworks key in .env
+```
+
+On macOS or Linux use `cp` instead of `copy`. `.env` is gitignored; keys never go in `arena.toml`.
+
+## Run a race
+
+```powershell
+uv run arena tasks                       # coding, reasoning, summarizing
+uv run arena models                      # who is configured, and who is ready
+uv run arena race summarizing            # every enabled model
+uv run arena race coding -m "GLM 5.3 Flash" -m "MiniMax M3" --no-judge
+```
+
+Each race is saved to `runs/<time>_<task>/results.json`, with each model's extracted answer.
+
+### Local models (Ollama)
+
+The last model in `arena.toml` is Qwen3.6 on Blueboy's Ollama. It is off by default; set
+`enabled = true` when you're on the same network. The address comes from `OLLAMA_BASE_URL` in `.env`
+(Ollama's OpenAI-compatible API, ending in `/v1`).
+
+## Adding tasks and models
+
+- **Models**: add a `[[models]]` block to `arena.toml` with its Fireworks model id and prices.
+- **Tasks**: `tasks/tasks.toml` maps a task name to a test in GenBench's test-pack format: a prompt
+  plus a rubric of checks. `tasks/arena/pack.json` holds the arena's own tests; `genbench:<pack>` uses
+  one that ships with GenBench.
+
+## Credits
+
+The test-pack format, the coding and reasoning tasks, and the automatic grading engine come from
+[GenBench](https://github.com/ybijay/genbench), Bijay's benchmark for local models on Ollama. The arena
+uses it as a pinned dependency rather than a copy.
+
+MIT licensed.

@@ -1,0 +1,92 @@
+"""arena.toml (models, providers, judge) plus secrets from the environment or a gitignored .env."""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class ConfigError(Exception):
+    """A setting is missing or wrong; the message says which and how to fix it."""
+
+
+@dataclass
+class Provider:
+    name: str
+    base_url: str
+    api_key: str | None = None
+    api_key_env: str | None = None
+    stream_usage_option: bool = False  # send stream_options.include_usage (Ollama needs it, Fireworks doesn't)
+
+
+@dataclass
+class ModelSpec:
+    label: str
+    provider: str
+    model: str
+    price_in: float = 0.0  # USD per 1M input tokens
+    price_out: float = 0.0  # USD per 1M output tokens
+    enabled: bool = True
+
+
+@dataclass
+class RunSettings:
+    max_tokens: int = 4096
+    temperature: float = 0.2
+    timeout_s: float = 300.0
+
+
+@dataclass
+class Config:
+    providers: dict[str, Provider]
+    models: list[ModelSpec]
+    judge: ModelSpec | None
+    run: RunSettings = field(default_factory=RunSettings)
+
+    def provider_for(self, spec: ModelSpec) -> Provider:
+        try:
+            return self.providers[spec.provider]
+        except KeyError:
+            raise ConfigError(f"model '{spec.label}' uses provider '{spec.provider}', which arena.toml doesn't define")
+
+    def find(self, key: str) -> ModelSpec | None:
+        key = key.lower()
+        for spec in self.models:
+            if key in (spec.label.lower(), spec.model.lower()) or spec.model.lower().endswith("/" + key):
+                return spec
+        return None
+
+
+def _provider(name: str, raw: dict) -> Provider:
+    base_url = os.environ.get(raw.get("base_url_env", ""), "") or raw.get("base_url", "")
+    if not base_url:
+        raise ConfigError(f"provider '{name}' needs base_url (or base_url_env) in arena.toml")
+    key_env = raw.get("api_key_env")
+    return Provider(
+        name=name,
+        base_url=base_url.rstrip("/"),
+        api_key=os.environ.get(key_env) or None if key_env else None,
+        api_key_env=key_env,
+        stream_usage_option=raw.get("stream_usage_option", name == "ollama"),
+    )
+
+
+def load_config(path: Path | None = None) -> Config:
+    load_dotenv(ROOT / ".env")
+    load_dotenv()  # a .env in the current folder too
+    path = path or Path(os.environ.get("ARENA_CONFIG", ROOT / "arena.toml"))
+    try:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ConfigError(f"no config at {path}")
+    providers = {name: _provider(name, raw) for name, raw in data.get("providers", {}).items()}
+    models = [ModelSpec(**raw) for raw in data.get("models", [])]
+    judge = ModelSpec(label="judge", **data["judge"]) if data.get("judge") else None
+    run = RunSettings(**data.get("run", {}))
+    return Config(providers, models, judge, run)

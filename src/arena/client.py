@@ -1,0 +1,157 @@
+"""One streamed chat completion against any OpenAI-compatible server (Fireworks, Ollama's /v1), timed.
+
+Timing is measured on the client clock, the way a user feels it:
+- ttft_s: request sent -> first token of any kind (reasoning or answer)
+- first_answer_s: request sent -> first token of the visible answer
+- tokens_per_sec: completion tokens / time from first token to the end
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
+
+import httpx
+
+from arena.config import ModelSpec, Provider
+
+THINK_BLOCK = re.compile(r"<think>.*?(</think>|\Z)", re.DOTALL)
+
+# on_event(kind, text): kind is "reasoning" or "answer" for streamed text.
+OnEvent = Callable[[str, str], Awaitable[None] | None]
+
+
+@dataclass
+class Completion:
+    label: str
+    model: str
+    provider: str
+    answer: str = ""
+    reasoning: str = ""
+    ttft_s: float | None = None
+    first_answer_s: float | None = None
+    total_s: float = 0.0
+    tokens_per_sec: float = 0.0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    tokens_estimated: bool = False  # True when the server didn't report usage and we estimated from text
+    cost_usd: float = 0.0
+    finish_reason: str | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def split_think(text: str) -> tuple[str, str]:
+    """Some models put their reasoning in <think>...</think> inside the answer; separate it."""
+    thoughts = "".join(m.group(0) for m in THINK_BLOCK.finditer(text))
+    return THINK_BLOCK.sub("", text).strip(), thoughts
+
+
+async def _emit(on_event: OnEvent | None, kind: str, text: str) -> None:
+    if on_event is None or not text:
+        return
+    result = on_event(kind, text)
+    if result is not None:
+        await result
+
+
+async def stream_chat(
+    client: httpx.AsyncClient,
+    provider: Provider,
+    spec: ModelSpec,
+    messages: list[dict],
+    *,
+    max_tokens: int,
+    temperature: float,
+    timeout_s: float,
+    on_event: OnEvent | None = None,
+) -> Completion:
+    out = Completion(label=spec.label, model=spec.model, provider=provider.name)
+    if provider.api_key_env and not provider.api_key:
+        out.error = f"{provider.api_key_env} is not set (put it in .env)"
+        return out
+
+    body: dict = {
+        "model": spec.model,
+        "messages": messages,
+        "stream": True,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    if provider.stream_usage_option:
+        body["stream_options"] = {"include_usage": True}
+    headers = {"Accept": "text/event-stream"}
+    if provider.api_key:
+        headers["Authorization"] = f"Bearer {provider.api_key}"
+
+    answer: list[str] = []
+    reasoning: list[str] = []
+    usage: dict | None = None
+    start = time.perf_counter()
+    first: float | None = None
+    first_answer: float | None = None
+    try:
+        async with client.stream(
+            "POST", f"{provider.base_url}/chat/completions", json=body, headers=headers, timeout=timeout_s
+        ) as response:
+            if response.status_code >= 400:
+                detail = (await response.aread()).decode("utf-8", "replace")[:300]
+                out.error = f"HTTP {response.status_code}: {detail}"
+                return out
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if chunk.get("usage"):
+                    usage = chunk["usage"]
+                for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    think = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    text = delta.get("content") or ""
+                    now = time.perf_counter()
+                    if (think or text) and first is None:
+                        first = now
+                    if think:
+                        reasoning.append(think)
+                        await _emit(on_event, "reasoning", think)
+                    if text:
+                        if first_answer is None:
+                            first_answer = now
+                        answer.append(text)
+                        await _emit(on_event, "answer", text)
+                    if choice.get("finish_reason"):
+                        out.finish_reason = choice["finish_reason"]
+    except httpx.TimeoutException:
+        out.error = f"timed out after {timeout_s:g}s"
+    except httpx.HTTPError as exc:
+        out.error = f"{type(exc).__name__}: {exc}"
+
+    end = time.perf_counter()
+    out.total_s = round(end - start, 3)
+    out.ttft_s = round(first - start, 3) if first is not None else None
+    out.first_answer_s = round(first_answer - start, 3) if first_answer is not None else None
+    out.answer, inline_thoughts = split_think("".join(answer))
+    out.reasoning = "".join(reasoning) + inline_thoughts
+
+    if usage:
+        out.prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        out.completion_tokens = int(usage.get("completion_tokens") or 0)
+    else:
+        out.tokens_estimated = True
+        out.prompt_tokens = sum(len(str(m.get("content", ""))) for m in messages) // 4
+        out.completion_tokens = (len("".join(answer)) + len(out.reasoning)) // 4
+    if first is not None and out.completion_tokens:
+        out.tokens_per_sec = round(out.completion_tokens / max(0.05, end - first), 1)
+    out.cost_usd = round((out.prompt_tokens * spec.price_in + out.completion_tokens * spec.price_out) / 1e6, 6)
+    return out
