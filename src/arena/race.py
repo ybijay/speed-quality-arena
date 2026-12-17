@@ -47,9 +47,32 @@ class RaceResult:
     best: str | None
     judge_cost_usd: float = 0.0
     folder: str | None = None
+    stopped: bool = False  # someone stopped the race before every model finished
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+STOPPED = "stopped before it finished"
+
+
+async def _until_done_or_stopped(jobs: list[asyncio.Task], stop: asyncio.Event | None) -> None:
+    """Wait for every job, or until stop is set; then cancel whatever is still running."""
+    if stop is None:
+        await asyncio.gather(*jobs)
+        return
+    stopper = asyncio.create_task(stop.wait())
+    try:
+        while not stop.is_set() and (left := [j for j in jobs if not j.done()]):
+            await asyncio.wait([*left, stopper], return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stopper.cancel()
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+    for job in jobs:  # a job that failed on its own still raises, as gather would
+        if job.done() and not job.cancelled() and job.exception():
+            raise job.exception()
 
 
 def combine(auto: float | None, judge_score: float | None) -> float | None:
@@ -95,7 +118,10 @@ async def race(
     save: bool = True,
     transport: httpx.AsyncBaseTransport | None = None,
     folder: Path | None = None,
+    stop: asyncio.Event | None = None,
 ) -> RaceResult:
+    """stop: set it to end the race early. Models still running are cancelled and recorded as stopped;
+    the result says stopped=True, and the best pick is chosen among the models that finished."""
     started = datetime.now()
     folder = folder or RUNS_DIR / f"{started:%Y-%m-%d_%H%M%S}_{task.key}"
     messages = task.messages()
@@ -115,7 +141,9 @@ async def race(
 
         # Local models load first, all together, so every racer starts the race at the same moment.
         if cfg.run.warmup:
-            await asyncio.gather(*(warm(s) for s in models if needs_warmup(cfg.provider_for(s))))
+            await _until_done_or_stopped(
+                [asyncio.create_task(warm(s)) for s in models if needs_warmup(cfg.provider_for(s))], stop)
+        starts: dict[str, float] = {}
 
         async def run_one(spec: ModelSpec) -> Entry:
             if spec.label in not_ready:  # a server that isn't up would only time out; say why instead
@@ -133,7 +161,8 @@ async def race(
                 entry = Entry(completion)
                 await _emit(on_event, spec.label, "graded", entry)
                 return entry
-            await _emit(on_event, spec.label, "start", time.perf_counter())
+            starts[spec.label] = time.perf_counter()
+            await _emit(on_event, spec.label, "start", starts[spec.label])
 
             async def stream_cb(kind: str, text: str) -> None:
                 await _emit(on_event, spec.label, kind, text)
@@ -162,11 +191,26 @@ async def race(
             await _emit(on_event, spec.label, "graded", entry)
             return entry
 
-        entries = await asyncio.gather(*(run_one(spec) for spec in models))
+        jobs = [asyncio.create_task(run_one(spec)) for spec in models] if not (stop and stop.is_set()) else []
+        await _until_done_or_stopped(jobs, stop)
+        entries = []
+        for i, spec in enumerate(models):
+            job = jobs[i] if jobs else None
+            if job is not None and not job.cancelled():
+                entries.append(job.result())
+                continue
+            started_at = starts.get(spec.label)
+            completion = Completion(spec.label, spec.model, spec.provider, error=STOPPED)
+            if started_at is not None:
+                completion.total_s = round(time.perf_counter() - started_at, 2)
+            entry = Entry(completion)
+            await _emit(on_event, spec.label, "done", completion)
+            await _emit(on_event, spec.label, "graded", entry)
+            entries.append(entry)
 
     judge_cost = round(sum(e.judge_cost_usd for e in entries), 6)
     result = RaceResult(task.key, task.title, started.isoformat(timespec="seconds"), list(entries),
-                        pick_best(list(entries)), judge_cost)
+                        pick_best(list(entries)), judge_cost, stopped=bool(stop and stop.is_set()))
     if save:
         folder.mkdir(parents=True, exist_ok=True)
         result.folder = str(folder)

@@ -44,6 +44,11 @@ see which rubric checks passed and the full answer. **Past runs** reopens any sa
 
 `uv run arena web --host 0.0.0.0` lets other machines on your network open it.
 
+**■ Stop** appears while a race or suite runs. It cuts off the models still answering (they show
+"stopped before it finished"), keeps and grades the ones that finished, and saves the run marked as
+stopped: a red "Race stopped" banner in the results and "STOPPED" in Past runs. A stopped suite keeps
+the tests that finished and leaves out the one that was running. Closing the page stops the run too.
+
 To try the page without any API keys, `uv run python tests/slow_fake.py` serves it on port 8001
 against simulated models. Nothing it shows is a real measurement.
 

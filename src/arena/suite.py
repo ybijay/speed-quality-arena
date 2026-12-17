@@ -10,6 +10,7 @@ does it. Each model's numbers are still shown per test.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import statistics
 from collections.abc import Awaitable, Callable
@@ -53,6 +54,8 @@ class SuiteResult:
     best: str | None
     judge_cost_usd: float = 0.0
     folder: str | None = None
+    stopped: bool = False  # stopped partway; tests holds only the tests that finished
+    planned: int = 0       # how many tests the suite was meant to run
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -122,8 +125,10 @@ async def run_suite(
     use_judge: bool = True,
     on_event: SuiteEvent | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    stop: asyncio.Event | None = None,
 ) -> SuiteResult:
-    """on_event(kind, payload): "test_begin", "race" (label, kind, payload) for each race event, "test_done"."""
+    """on_event(kind, payload): "test_begin", "race" (label, kind, payload) for each race event, "test_done".
+    stop: set it to end the suite early; the test that was running is dropped, the finished ones kept."""
     started = datetime.now()
     folder = race_mod.RUNS_DIR / f"{started:%Y-%m-%d_%H%M%S}_suite-{suite}"
     labels = [m.label for m in models]
@@ -136,7 +141,11 @@ async def run_suite(
             if result is not None:
                 await result
 
+    stopped = False
     for index, task in enumerate(tasks):
+        if stop is not None and stop.is_set():
+            stopped = True
+            break
         await emit("test_begin", {"index": index, "total": len(tasks), "key": task.key, "title": task.title,
                                   "judged": use_judge and task.judged})
 
@@ -144,14 +153,21 @@ async def run_suite(
             await emit("race", (label, kind, payload))
 
         result = await race_mod.race(cfg, task, models, use_judge=use_judge, on_event=race_event,
-                                     transport=transport, folder=folder / f"{index + 1:02d}_{task.key}")
+                                     transport=transport, folder=folder / f"{index + 1:02d}_{task.key}", stop=stop)
         judge_cost += result.judge_cost_usd
+        if result.stopped:  # a half-run test would skew the averages
+            stopped = True
+            break
         tests.append(_summary(result))
         await emit("test_done", tests[-1])
 
     common, totals, best = total_up(labels, tests)
-    out = SuiteResult(suite, f"Full {suite} suite ({len(tasks)} tests)", started.isoformat(timespec="seconds"),
-                      labels, tests, common, totals, best, round(judge_cost, 6), str(folder))
+    title = f"Full {suite} suite ({len(tasks)} tests)"
+    if stopped:
+        title += f", stopped after {len(tests)}"
+    out = SuiteResult(suite, title, started.isoformat(timespec="seconds"),
+                      labels, tests, common, totals, best, round(judge_cost, 6), str(folder),
+                      stopped=stopped, planned=len(tasks))
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "suite.json").write_text(json.dumps(out.to_dict(), indent=2), encoding="utf-8")
     return out

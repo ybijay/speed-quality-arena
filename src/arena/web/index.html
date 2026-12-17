@@ -67,6 +67,12 @@
   details.prompt pre { white-space: pre-wrap; max-height: 260px; overflow: auto; background: var(--surface-2);
                        padding: 10px; border-radius: 8px; font: 12px/1.45 var(--mono); color: var(--text-primary); }
   .error-box { color: var(--critical); font-size: 14px; }
+  button.stop { background: none; color: var(--critical); border: 2px solid var(--critical); border-radius: 10px;
+                padding: 8px 18px; font-weight: 600; cursor: pointer; }
+  button.stop:disabled { opacity: 0.5; cursor: progress; }
+  .stopped-banner { border: 2px solid var(--critical); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px;
+                    color: var(--critical); font-weight: 600; }
+  .stopped-banner span { display: block; color: var(--text-secondary); font-weight: 400; font-size: 14px; margin-top: 2px; }
 
   h2 { font-size: 17px; margin: 28px 0 10px; }
   .lanes { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
@@ -151,6 +157,7 @@
     <div class="row">
       <span class="label"></span>
       <button class="go" id="go">Start race</button>
+      <button class="stop" id="stop" hidden>■ Stop</button>
       <label class="chip"><input type="checkbox" id="judge" checked> Judge with an open model</label>
       <span style="flex:1"></span>
       <label class="muted" style="font-size:13px">Past runs <select id="runs"><option value="">Choose…</option></select></label>
@@ -174,6 +181,7 @@
 
   <section id="results" hidden>
     <h2>Results</h2>
+    <div class="stopped-banner" id="stopped" role="status" hidden></div>
     <div class="panel hero" id="hero"></div>
     <div class="results">
       <div class="panel">
@@ -272,8 +280,9 @@ async function loadRuns() {
   select.length = 1;
   try {
     for (const r of await getJSON("/api/runs")) {
-      const what = r.kind === "suite" ? `${r.task} suite, ${r.tests} tests` : r.task;
-      select.append(el("option", { value: r.id, text: `${r.started_at.replace("T", " ")} · ${what} · ${r.models} models` }));
+      const what = r.kind === "suite" ? `${r.task} suite, ${r.tests}${r.stopped && r.planned ? ` of ${r.planned}` : ""} tests` : r.task;
+      select.append(el("option", { value: r.id, text: `${r.started_at.replace("T", " ")} · ${what} · ${r.models} models`
+                                                       + (r.stopped ? " · STOPPED" : "") }));
     }
   } catch { /* no runs yet */ }
 }
@@ -366,7 +375,8 @@ function attachRaceHandlers(src, on) {
     L.clock.textContent = fmt(c.total_s, 1, "s");
     if (c.served_model && short(c.served_model) !== short(c.model)) L.served.textContent = `→ ${short(c.served_model)}`;
     if (c.error) {
-      L.lane.classList.add("failed"); L.status.textContent = "failed"; L.score.textContent = c.error;
+      L.lane.classList.add("failed"); L.status.textContent = c.error === STOPPED ? "stopped" : "failed";
+      L.score.textContent = c.error;
       return;
     }
     state.finishOrder += 1;
@@ -399,11 +409,12 @@ function openStream(url, onResult, what) {
   const on = (name, fn) => src.addEventListener(name, (e) => fn(JSON.parse(e.data)));
   attachRaceHandlers(src, on);
   let finished = false;
-  on("result", (result) => { finished = true; src.close(); onResult(result); loadRuns(); });
+  on("begin", ({ run_id }) => { state.runId = run_id; showStop(true); });
+  on("result", (result) => { finished = true; src.close(); showStop(false); onResult(result); loadRuns(); });
   const stop = (message) => {
     src.close();
     if (state.source === src) state.source = null;
-    $("#go").disabled = false; clearInterval(ticker);
+    $("#go").disabled = false; clearInterval(ticker); showStop(false);
     if (message) $("#error").textContent = message;
     for (const L of Object.values(state.lanes)) if (!L.done) L.status.textContent = "stopped";
   };
@@ -414,6 +425,27 @@ function openStream(url, onResult, what) {
     stop($("#error").textContent || "Lost the connection to the arena server. Check the terminal running `arena web`.");
   };
   return { src, on };
+}
+
+function showStop(on) {
+  const b = $("#stop");
+  b.hidden = !on; b.disabled = false; b.textContent = "■ Stop";
+  if (!on) state.runId = null;
+}
+
+// Stop asks the server to end the run. It cancels the models still answering, keeps what finished,
+// saves the run marked as stopped, and sends the usual result, which the page then shows as stopped.
+async function stopRun() {
+  if (!state.runId) return;
+  const b = $("#stop");
+  b.disabled = true; b.textContent = "Stopping…";
+  try {
+    const r = await fetch(`/api/stop/${encodeURIComponent(state.runId)}`, { method: "POST" });
+    if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
+  } catch (e) {
+    b.disabled = false; b.textContent = "■ Stop";
+    $("#error").textContent = `Couldn't stop: ${e.message}`;
+  }
 }
 
 function startRace() {
@@ -431,7 +463,7 @@ function startRace() {
 
   const params = new URLSearchParams({ task: state.task, judge: $("#judge").checked });
   for (const label of chosen) params.append("models", label);  // labels may contain commas
-  openStream(`/api/race?${params}`, (result) => finish(result.best, Object.values(state.entries)), "Race");
+  openStream(`/api/race?${params}`, (result) => finish(result.best, Object.values(state.entries), result.stopped), "Race");
 }
 
 // ------------------------------------------------------------------ suites
@@ -496,6 +528,10 @@ function fillMatrixRow(test) {
 function showSuite(data) {
   $("#suite").hidden = false;
   $("#suite-title").textContent = `${data.title}: averages use the ${data.common.length} tests every model answered`;
+  const stopped = data.stopped
+    ? ["Suite stopped", `Stopped after ${data.tests.length} of ${data.planned || "?"} tests. The test that was running `
+       + "is left out; averages and the best pick cover only the finished tests."]
+    : null;
   buildMatrix(data.tests.map((t) => ({ key: t.key, title: t.title })), data.models);
   for (const t of data.tests) fillMatrixRow(t);
   for (const row of document.querySelectorAll("#matrix tbody tr")) row.classList.toggle("left-out", !data.common.includes(row.dataset.key));
@@ -506,7 +542,7 @@ function showSuite(data) {
                   cost_usd: t.cost_usd, truncated: false, tokens_estimated: false, answer: "",
                   error: t.quality === null ? "answered none of the common tests" : null },
   }));
-  showResults(data.best, entries);
+  showResults(data.best, entries, stopped);
   $("#board-note").textContent = "Suite totals: quality is the average, Total the sum of times, TTFT and tok/s the medians, over the tests every model answered. Cost covers every test the model ran.";
 }
 
@@ -526,33 +562,54 @@ function byRank(a, b) {
 }
 function rankLanes() {
   // Ranks are provisional until every model is graded; they settle when the race ends.
-  Object.values(state.entries).sort(byRank).forEach((e, i) => {
+  // A model cut off by Stop gets no rank: it didn't finish the race.
+  const ranked = Object.values(state.entries).sort(byRank);
+  ranked.filter((e) => e.completion.error !== STOPPED).forEach((e, i) => {
     const L = state.lanes[e.completion.label];
     if (L) L.place.textContent = `#${i + 1}`;
   });
+  for (const e of ranked.filter((e) => e.completion.error === STOPPED)) {
+    const L = state.lanes[e.completion.label];
+    if (L) L.place.textContent = "";
+  }
 }
+
+const STOPPED = "stopped before it finished";  // the server's error text for a model cut off by Stop
 
 const RACE_NOTE = "Quality = half rubric checks, half open-model judge. Ranked by quality, then time; unfinished runs last. Click a row for the checks and the answer. ~ = token count estimated.";
 
-function finish(best, entries) {
+function finish(best, entries, stopped = false) {
   $("#go").disabled = false;
   clearInterval(ticker);
   if (state.source) { state.source.close(); state.source = null; }
   rankLanes();
-  const ranked = Object.values(state.entries).sort(byRank).map((e) => e.completion.label);
+  // After a stop, the green and red borders compare only the models that finished.
+  const ranked = Object.values(state.entries).filter((e) => !stopped || e.completion.error !== STOPPED)
+    .sort(byRank).map((e) => e.completion.label);
   for (const [label, L] of Object.entries(state.lanes)) {
     L.lane.classList.toggle("winner", ranked.length > 1 && label === ranked[0]);
     L.lane.classList.toggle("loser", ranked.length > 1 && label === ranked[ranked.length - 1]);
     if (label === best) L.place.textContent += " · ★ best pick";
   }
-  showResults(best, entries);
+  showResults(best, entries, stopped ? raceStopNote(entries) : null);
   $("#board-note").textContent = RACE_NOTE;
+}
+
+function raceStopNote(entries) {
+  const cut = entries.filter((e) => e.completion.error === STOPPED).length;
+  const done = entries.length - cut;
+  return ["Race stopped", `Stopped before every model finished: ${done} of ${entries.length} finished, ${cut} cut off. `
+          + "Scores and the best pick cover only the models that finished."];
 }
 
 // ------------------------------------------------------------------ results
 
-function showResults(best, entries) {
+// stopped: null, or [headline, detail] for a run that was stopped partway.
+function showResults(best, entries, stopped = null) {
   $("#results").hidden = false;
+  const banner = $("#stopped");
+  banner.hidden = !stopped;
+  if (stopped) banner.replaceChildren(`■ ${stopped[0]}`, el("span", { text: stopped[1] }));
   const ok = entries.filter((e) => !e.completion.error && e.quality !== null);
   const hero = $("#hero");
   const b = ok.find((e) => e.completion.label === best);
@@ -737,13 +794,15 @@ $("#runs").onchange = async (ev) => {
     }
     $("#suite").hidden = true;
     $("#race-title").hidden = false;
-    $("#race-title").textContent = `Saved run: ${data.title} (${data.started_at.replace("T", " ")})`;
-    showResults(data.best, data.entries);
+    $("#race-title").textContent = `Saved run: ${data.title} (${data.started_at.replace("T", " ")})`
+                                   + (data.stopped ? " · stopped" : "");
+    showResults(data.best, data.entries, data.stopped ? raceStopNote(data.entries) : null);
     $("#board-note").textContent = RACE_NOTE;
   } catch (e) { $("#error").textContent = e.message; }
 };
 
 $("#go").onclick = startRace;
+$("#stop").onclick = stopRun;
 init();
 </script>
 </body>
