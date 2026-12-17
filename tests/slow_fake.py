@@ -27,10 +27,14 @@ SPEEDS = {
     "minimax-m3": (0.9, 90, GOOD_SUMMARY),
     "nemotron-lightning-3p5-30b-a3b": (0.2, 300, BAD_SUMMARY),
     "auto": (0.6, 140, GOOD_SUMMARY),
+    "qwen3.6:35b-a3b-coding-mtp-q4_K_M": (1.0, 60, GOOD_SUMMARY),
 }
 
 
 async def handler(request: httpx.Request) -> httpx.Response:
+    if request.url.path.endswith("/api/generate"):  # Ollama loading the local model
+        await asyncio.sleep(3)
+        return httpx.Response(200, json={"done": True})
     body = json.loads(request.content)
     model = body["model"].rsplit("/", 1)[-1]
     if model not in SPEEDS:  # the judge

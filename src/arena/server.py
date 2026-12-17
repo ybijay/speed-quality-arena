@@ -112,6 +112,10 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
                 at = round(loop.time() - t0, 3)
                 if kind == "start":
                     yield sse("start", {"label": label, "at": at})
+                elif kind == "warmup":
+                    yield sse("warmup", {"label": label, "at": at})
+                elif kind == "warmed":
+                    yield sse("warmed", {"label": label, "at": at, **payload})
                 elif kind in ("reasoning", "answer"):
                     yield sse("delta", {"label": label, "kind": kind, "text": payload, "at": at})
                 elif kind == "done":

@@ -254,7 +254,7 @@ function makeLane(label) {
   $("#lanes").append(lane);
   return { lane, clock, status, metrics: metrics.querySelectorAll("b"), stream, score,
            served: name.querySelector(".lane-served"), place: head.querySelector(".place"),
-           start: null, first: null, chars: 0, done: false, text: "", kind: null };
+           start: null, first: null, chars: 0, done: false, text: "", kind: null, loading: null };
 }
 
 function appendText(L, kind, text) {
@@ -274,6 +274,7 @@ let ticker = null;
 function tick() {
   const now = performance.now();
   for (const L of Object.values(state.lanes)) {
+    if (L.loading !== null) L.status.textContent = `loading model… ${((now - L.loading) / 1000).toFixed(0)}s`;
     if (L.start === null || L.done) continue;
     const secs = (now - L.start) / 1000;
     L.clock.textContent = `${secs.toFixed(1)}s`;
@@ -305,6 +306,18 @@ function startRace() {
   state.source = src;
   const on = (name, fn) => src.addEventListener(name, (e) => fn(JSON.parse(e.data)));
 
+  on("warmup", ({ label }) => {
+    const L = state.lanes[label]; L.loading = performance.now(); L.status.textContent = "loading model…";
+    for (const other of Object.values(state.lanes)) {
+      if (other.loading === null && other.start === null) other.status.textContent = "waiting for local models to load";
+    }
+  });
+  on("warmed", ({ label, load_s, error }) => {
+    const L = state.lanes[label]; L.loading = null;
+    L.status.textContent = error ? "load failed" : "loaded";
+    L.served.textContent = error ? `model load failed: ${error.slice(0, 80)}`
+                                 : `model load ${fmt(load_s, 1, "s")}, not counted in the race`;
+  });
   on("start", ({ label }) => {
     const L = state.lanes[label]; L.start = performance.now(); L.status.textContent = "sending prompt…";
   });
@@ -336,8 +349,10 @@ function startRace() {
     const L = state.lanes[label];
     if (entry.completion.error) return;
     L.status.textContent = entry.completion.truncated ? "ran out of tokens" : "done";
-    L.score.replaceChildren("Quality ", el("b", { text: fmt(entry.quality, 0) }),
-      ` · rubric ${fmt(entry.auto_score, 0)}` + (entry.judge_score !== null ? ` · judge ${fmt(entry.judge_score, 1)}/10` : ""));
+    const judged = entry.judge_score !== null ? ` · judge ${fmt(entry.judge_score, 1)}/10`
+                 : entry.judge_reason ? " · judge failed, rubric only" : "";
+    L.score.replaceChildren("Quality ", el("b", { text: fmt(entry.quality, 0) }), ` · rubric ${fmt(entry.auto_score, 0)}` + judged);
+    if (entry.judge_score === null && entry.judge_reason) L.score.title = entry.judge_reason;
   });
   on("result", (result) => {
     finish(result.best, Object.values(state.entries));
@@ -403,7 +418,8 @@ function drawBoard(entries, best) {
   for (const e of sorted) {
     const c = e.completion;
     let name = c.label + (c.served_model && short(c.served_model) !== short(c.model) ? ` → ${short(c.served_model)}` : "")
-               + (c.truncated ? " (ran out of tokens)" : "");
+               + (c.truncated ? " (ran out of tokens)" : "")
+               + (c.load_s > 1 ? ` (+${fmt(c.load_s, 0)}s model load, not counted)` : "");
     const first = el("td", {}, ...(c.label === best ? [el("span", { class: "star", text: "★ " })] : []), name);
     const row = el("tr", { class: "entry" }, first);
     if (c.error) {

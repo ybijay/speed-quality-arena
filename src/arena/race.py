@@ -16,6 +16,7 @@ import httpx
 from arena.client import Completion, stream_chat
 from arena.config import ROOT, Config, ModelSpec
 from arena.judge import judge
+from arena.warmup import needs_warmup, warm_up
 from arena.tasks import Task, auto_grade
 
 RUNS_DIR = ROOT / "runs"
@@ -99,6 +100,18 @@ async def race(
     limits = httpx.Limits(max_connections=len(models) + 4)
     async with httpx.AsyncClient(limits=limits, timeout=cfg.run.timeout_s, transport=transport) as client:
 
+        loads: dict[str, float | None] = {}
+
+        async def warm(spec: ModelSpec) -> None:
+            await _emit(on_event, spec.label, "warmup", None)
+            result = await warm_up(client, cfg.provider_for(spec), spec, cfg.run.timeout_s)
+            loads[spec.label] = result.load_s
+            await _emit(on_event, spec.label, "warmed", {"load_s": result.load_s, "error": result.error})
+
+        # Local models load first, all together, so every racer starts the race at the same moment.
+        if cfg.run.warmup:
+            await asyncio.gather(*(warm(s) for s in models if needs_warmup(cfg.provider_for(s))))
+
         async def run_one(spec: ModelSpec) -> Entry:
             await _emit(on_event, spec.label, "start", time.perf_counter())
 
@@ -115,6 +128,7 @@ async def race(
                 timeout_s=cfg.run.timeout_s,
                 on_event=stream_cb,
             )
+            completion.load_s = loads.get(spec.label)
             await _emit(on_event, spec.label, "done", completion)
             entry = Entry(completion)
             if not completion.error:
