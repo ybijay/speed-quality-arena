@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,7 @@ def _race_event(label: str, kind: str, payload: Any, at: float) -> str | None:
 def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     """transport: only for tests, to answer model calls with a fake server."""
     app = FastAPI(title="Speed vs Quality Arena")
+    running: dict[str, asyncio.Event] = {}  # run id -> its stop signal, while a race or suite runs
 
     @app.get("/")
     def index() -> FileResponse:
@@ -107,17 +109,29 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         return cfg, all_tasks, specs
 
     def _stream(begin: dict, work, final) -> StreamingResponse:
-        """Run work(put) in the background, turning what it puts on the queue into SSE events."""
+        """Run work(put, stop) in the background, turning what it puts on the queue into SSE events.
+        POST /api/stop/{run_id} sets stop; so does the page going away, so nothing races unwatched."""
         queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+        run_id = uuid.uuid4().hex[:12]
+        stop = asyncio.Event()
 
         async def produce():
             try:
-                return await work(queue.put_nowait)
+                return await work(queue.put_nowait, stop)
             finally:
                 queue.put_nowait(None)
 
         async def stream():
-            yield _sse("begin", begin)
+            running[run_id] = stop
+            try:
+                async for event in events():
+                    yield event
+            finally:
+                running.pop(run_id, None)
+                stop.set()
+
+        async def events():
+            yield _sse("begin", {**begin, "run_id": run_id})
             runner = asyncio.create_task(produce())
             loop = asyncio.get_running_loop()
             t0 = loop.time()
@@ -154,12 +168,13 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         if task not in all_tasks:
             return _failed(f"unknown task '{task}'")
 
-        async def work(put):
-            return await race_mod.race(cfg, all_tasks[task], specs, use_judge=judge, transport=transport,
+        async def work(put, stop):
+            return await race_mod.race(cfg, all_tasks[task], specs, use_judge=judge, transport=transport, stop=stop,
                                        on_event=lambda label, kind, payload: put(("race", (label, kind, payload))))
 
         return _stream({"task": task, "models": [s.label for s in specs], "judge": judge}, work,
-                       lambda r: {"best": r.best, "folder": r.folder, "judge_cost_usd": r.judge_cost_usd})
+                       lambda r: {"best": r.best, "folder": r.folder, "judge_cost_usd": r.judge_cost_usd,
+                                  "stopped": r.stopped})
 
     @app.get("/api/suite")
     async def run_suite_route(
@@ -175,13 +190,23 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         if not chosen:
             return _failed(f"no tests in suite '{suite}'")
 
-        async def work(put):
-            return await suite_mod.run_suite(cfg, suite, chosen, specs, use_judge=judge, transport=transport,
+        async def work(put, stop):
+            return await suite_mod.run_suite(cfg, suite, chosen, specs, use_judge=judge, transport=transport, stop=stop,
                                              on_event=lambda kind, payload: put((kind, payload)))
 
         begin = {"suite": suite, "models": [s.label for s in specs], "judge": judge,
                  "tests": [{"key": t.key, "title": t.title} for t in chosen]}
         return _stream(begin, work, lambda r: r.to_dict())
+
+    @app.post("/api/stop/{run_id}")
+    def stop_run(run_id: str) -> dict:
+        """Stop a running race or suite. Models still answering are cancelled; what finished is kept,
+        and the saved run is marked stopped."""
+        stop = running.get(run_id)
+        if stop is None:
+            raise HTTPException(404, "that run isn't running")
+        stop.set()
+        return {"stopping": run_id}
 
     @app.get("/api/runs")
     def runs() -> list[dict]:
@@ -197,11 +222,13 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
                 out.append({"id": path.parent.name, "kind": "suite", "task": data.get("suite"),
                             "title": data.get("title"), "started_at": data.get("started_at"),
                             "best": data.get("best"), "models": len(data.get("models", [])),
-                            "tests": len(data.get("tests", []))})
+                            "tests": len(data.get("tests", [])), "planned": data.get("planned"),
+                            "stopped": data.get("stopped", False)})
             else:
                 out.append({"id": path.parent.name, "kind": "race", "task": data.get("task"),
                             "title": data.get("title"), "started_at": data.get("started_at"),
-                            "best": data.get("best"), "models": len(data.get("entries", []))})
+                            "best": data.get("best"), "models": len(data.get("entries", [])),
+                            "stopped": data.get("stopped", False)})
         return out
 
     @app.get("/api/runs/{run_id}")
