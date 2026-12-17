@@ -95,9 +95,16 @@ class LiveBoard:
         return table
 
 
+def rank_key(e: Entry) -> tuple:
+    """Quality first, then total time; failed, skipped or cut-off runs last whatever they scored."""
+    c = e.completion
+    unfinished = bool(c.error) or c.truncated or e.quality is None
+    return (unfinished, -(e.quality or 0), c.total_s)
+
+
 def scoreboard(result: RaceResult) -> Table:
     table = Table("model", "quality", "rubric", "judge", "TTFT", "tok/s", "total", "cost", title=f"Results: {result.title}")
-    ordered = sorted(result.entries, key=lambda e: (e.quality is None, -(e.quality or 0)))
+    ordered = sorted(result.entries, key=rank_key)
     for e in ordered:
         c = e.completion
         label = c.label
@@ -203,7 +210,7 @@ def run_suite_cmd(
     result = asyncio.run(run_suite(cfg, suite, tasks, specs, use_judge=not no_judge, on_event=on_event))
     table = Table("model", "quality", "tests", "total time", "median", "TTFT", "tok/s", "cost",
                   title=f"{result.title}: averages over the {len(result.common)} tests every model answered")
-    for t in sorted(result.totals, key=lambda t: -(t.quality or -1)):
+    for t in sorted(result.totals, key=lambda t: (t.quality is None, -(t.quality or 0), t.total_s)):
         name = f"[bold green]{t.label} ★[/]" if t.label == result.best else t.label
         if t.truncated:
             name += f" [yellow]({t.truncated} ran out of tokens)[/]"

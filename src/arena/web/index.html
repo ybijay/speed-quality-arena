@@ -91,6 +91,7 @@
   .stream .think { color: var(--text-tertiary); font-style: italic; }
   .lane-score { font-size: 13px; color: var(--text-secondary); }
   .lane-score b { color: var(--text-primary); }
+  .judge-why { font-size: 12px; color: var(--text-secondary); font-style: italic; margin-top: -4px; }
 
   .results { display: grid; grid-template-columns: 1fr; gap: 16px; }
   .chart-head { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; font-size: 13px;
@@ -367,9 +368,9 @@ function attachRaceHandlers(src, on) {
       return;
     }
     state.finishOrder += 1;
-    L.place.textContent = ["1st", "2nd", "3rd"][state.finishOrder - 1] || `${state.finishOrder}th`;
+    L.finishedAs = ordinal(state.finishOrder);
     L.lane.classList.add("finished");
-    L.status.textContent = "grading…";
+    L.status.textContent = `finished ${L.finishedAs}, grading…`;
     L.metrics[0].textContent = fmt(c.ttft_s, 2, "s");
     L.metrics[1].textContent = fmt(c.tokens_per_sec, 0) + (c.tokens_estimated ? "~" : "");
     L.metrics[2].textContent = `$${c.cost_usd.toFixed(4)}`;
@@ -378,11 +379,15 @@ function attachRaceHandlers(src, on) {
     state.entries[label] = entry;
     const L = state.lanes[label];
     if (entry.completion.error) return;
-    L.status.textContent = entry.completion.truncated ? "ran out of tokens" : "done";
+    L.status.textContent = entry.completion.truncated ? "ran out of tokens" : `finished ${L.finishedAs}`;
     const judged = entry.judge_score !== null ? ` · judge ${fmt(entry.judge_score, 1)}/10`
                  : entry.judge_reason ? " · judge failed, rubric only" : "";
     L.score.replaceChildren("Quality ", el("b", { text: fmt(entry.quality, 0) }), ` · rubric ${fmt(entry.auto_score, 0)}` + judged);
-    if (entry.judge_score === null && entry.judge_reason) L.score.title = entry.judge_reason;
+    if (entry.judge_reason) {
+      const why = entry.judge_score !== null ? `Judge: ${entry.judge_reason}` : `Judge failed: ${entry.judge_reason}`;
+      L.lane.append(el("div", { class: "judge-why", text: why }));
+    }
+    rankLanes();
   });
 }
 
@@ -503,13 +508,39 @@ function showSuite(data) {
   $("#board-note").textContent = "Suite totals: quality is the average, Total the sum of times, TTFT and tok/s the medians, over the tests every model answered. Cost covers every test the model ran.";
 }
 
-const RACE_NOTE = "Quality = half rubric checks, half open-model judge. Click a row for the checks and the answer. ~ = token count estimated.";
+const ordinal = (n) => ["1st", "2nd", "3rd"][n - 1] || `${n}th`;
+
+// Rank by quality, then time. Runs that failed, were skipped or ran out of tokens go last whatever
+// they scored, since their answer is unfinished. Used for the lane badges and every scoreboard.
+function rankKey(e) {
+  const c = e.completion;
+  const unfinished = !!c.error || !!c.truncated || e.quality === null || e.quality === undefined;
+  return [unfinished ? 1 : 0, -(e.quality ?? -1), c.total_s ?? Infinity];
+}
+function byRank(a, b) {
+  const x = rankKey(a), y = rankKey(b);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  return 0;
+}
+function rankLanes() {
+  // Ranks are provisional until every model is graded; they settle when the race ends.
+  Object.values(state.entries).sort(byRank).forEach((e, i) => {
+    const L = state.lanes[e.completion.label];
+    if (L) L.place.textContent = `#${i + 1}`;
+  });
+}
+
+const RACE_NOTE = "Quality = half rubric checks, half open-model judge. Ranked by quality, then time; unfinished runs last. Click a row for the checks and the answer. ~ = token count estimated.";
 
 function finish(best, entries) {
   $("#go").disabled = false;
   clearInterval(ticker);
   if (state.source) { state.source.close(); state.source = null; }
-  for (const [label, L] of Object.entries(state.lanes)) L.lane.classList.toggle("is-best", label === best);
+  rankLanes();
+  for (const [label, L] of Object.entries(state.lanes)) {
+    L.lane.classList.toggle("is-best", label === best);
+    if (label === best) L.place.textContent += " · ★ best pick";
+  }
   showResults(best, entries);
   $("#board-note").textContent = RACE_NOTE;
 }
@@ -548,7 +579,7 @@ function showResults(best, entries) {
 function drawBoard(entries, best) {
   const body = $("#board tbody");
   body.replaceChildren();
-  const sorted = [...entries].sort((a, b) => (b.quality ?? -1) - (a.quality ?? -1));
+  const sorted = [...entries].sort(byRank);
   for (const e of sorted) {
     const c = e.completion;
     let name = c.label + (c.served_model && short(c.served_model) !== short(c.model) ? ` → ${short(c.served_model)}` : "")
