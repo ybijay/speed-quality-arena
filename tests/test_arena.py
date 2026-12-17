@@ -270,3 +270,15 @@ def test_parse_verdict_survives_braces_in_the_reason():
     reply = 'Looking at `{"a": 1}`...\n{"score": 9, "reason": "uses st.session_state[\'x\'] and an f-string {x} correctly"}'
     assert parse_verdict(reply) == (9.0, "uses st.session_state['x'] and an f-string {x} correctly")
     assert parse_verdict('```json\n{\n  "score": 7,\n  "reason": "ok"\n}\n```')[0] == 7.0
+
+
+def test_scoreboard_ranks_by_quality_then_time_with_unfinished_last():
+    from arena.cli import rank_key
+
+    def e(label, quality, total, truncated=False, error=None):
+        return Entry(Completion(label, label, "fw", total_s=total, truncated=truncated, error=error), quality=quality)
+
+    entries = [e("fast-ok", 90, 10), e("slow-top", 100, 100), e("cut-off", 95, 5, truncated=True),
+               e("failed", None, 1, error="HTTP 500"), e("tie-slower", 90, 20)]
+    assert [x.completion.label for x in sorted(entries, key=rank_key)] == [
+        "slow-top", "fast-ok", "tie-slower", "cut-off", "failed"]
