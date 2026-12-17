@@ -36,6 +36,7 @@ class Entry:
     quality: float | None = None  # 0-100
     judge_cost_usd: float = 0.0
     checks: list[dict] = field(default_factory=list)
+    judge_retry_pending: bool = False  # the judge failed once; it gets one more try after everyone else
 
 
 @dataclass
@@ -145,6 +146,7 @@ async def race(
                 [asyncio.create_task(warm(s)) for s in models if needs_warmup(cfg.provider_for(s))], stop)
         starts: dict[str, float] = {}
         rubric_only: dict[str, Entry] = {}  # finished and rubric-graded, while the judge is still out
+        judge_again: list[Entry] = []  # failed verdicts, retried once all the first verdicts are in
 
         async def run_one(spec: ModelSpec) -> Entry:
             if spec.label in not_ready:  # a server that isn't up would only time out; say why instead
@@ -184,13 +186,18 @@ async def race(
             if not completion.error:
                 grade = auto_grade(task, completion.answer, folder / _slug(spec.label), completion.reasoning)
                 entry.auto_score, entry.checks = grade.score, grade.checks
-                if use_judge and task.judged:
+                # No answer (say, it ran out of tokens while still thinking) means nothing to judge; the
+                # card says why instead of showing a judge's 0 for an "empty answer".
+                if use_judge and task.judged and completion.answer.strip():
                     rubric_only[spec.label] = Entry(completion, entry.auto_score, checks=entry.checks,
                                                     quality=entry.auto_score, judge_reason="judge stopped")
                     await _emit(on_event, spec.label, "judging", cfg.run.judge_timeout_s)
                     verdict = await judge(client, cfg, task, completion.answer)
                     entry.judge_score, entry.judge_reason = verdict.score, verdict.reason
                     entry.judge_cost_usd = verdict.cost_usd
+                    if verdict.score is None:
+                        entry.judge_retry_pending = True
+                        judge_again.append(entry)
                 entry.quality = combine(entry.auto_score, entry.judge_score)
             await _emit(on_event, spec.label, "graded", entry)
             return entry
@@ -216,6 +223,28 @@ async def race(
             await _emit(on_event, spec.label, "done", completion)
             await _emit(on_event, spec.label, "graded", entry)
             entries.append(entry)
+
+        # The retry queue: a judge that failed (an error, a reply without a score, or the deadline) gets
+        # one more try now, when every other model has been graded and the judge isn't busy with them.
+        async def judge_once_more(entry: Entry) -> None:
+            label = entry.completion.label
+            await _emit(on_event, label, "judging", cfg.run.judge_timeout_s)
+            verdict = await judge(client, cfg, task, entry.completion.answer)
+            entry.judge_cost_usd += verdict.cost_usd
+            if verdict.score is not None:
+                entry.judge_score, entry.judge_reason = verdict.score, verdict.reason
+            else:
+                entry.judge_reason = f"{verdict.reason} (failed twice)"
+            entry.quality = combine(entry.auto_score, entry.judge_score)
+            entry.judge_retry_pending = False
+            await _emit(on_event, label, "graded", entry)
+
+        if judge_again and not (stop and stop.is_set()):
+            await _until_done_or_stopped([asyncio.create_task(judge_once_more(e)) for e in judge_again], stop)
+        for entry in judge_again:  # stopped before the retry finished: keep the first verdict
+            if entry.judge_retry_pending:
+                entry.judge_retry_pending = False
+                await _emit(on_event, entry.completion.label, "graded", entry)
 
     judge_cost = round(sum(e.judge_cost_usd for e in entries), 6)
     result = RaceResult(task.key, task.title, started.isoformat(timespec="seconds"), list(entries),

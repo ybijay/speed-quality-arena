@@ -243,27 +243,64 @@ def test_local_models_warm_up_before_the_race(tmp_path, monkeypatch):
     assert events.index(("Local", "warmed")) < events.index(("Hosted", "start"))
 
 
-def test_judge_retries_once_then_reports_why(monkeypatch):
-    from arena import judge as judge_mod
+def test_failed_judge_is_retried_once_after_the_others(tmp_path, monkeypatch):
+    import json as _json
+
+    import arena.race as race_mod
     from fake_server import sse
 
-    replies = iter(["no json here", '{"score": 6, "reason": "fine"}'])
+    monkeypatch.setattr(race_mod, "RUNS_DIR", tmp_path)
+    log = []
+    judge_replies = {"A": iter(["no json here", '{"score": 6, "reason": "fine"}']),
+                     "B": iter(['{"score": 9, "reason": "good"}']),
+                     "C": iter(["nope", "still nope"])}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=sse([{"choices": [{"index": 0, "delta": {"content": next(replies)}, "finish_reason": "stop"}]}]))
+        body = _json.loads(request.content)
+        if body["model"] == "judge":
+            who = next(k for k in judge_replies if f"answer from {k}" in body["messages"][0]["content"])
+            log.append(who)
+            text = next(judge_replies[who])
+        else:
+            text = GOOD_SUMMARY + f"\nanswer from {body['model']}"
+        return httpx.Response(200, content=sse([{"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]}]))
 
-    cfg = cfg_with([], ModelSpec("judge", "fw", "judge"))
-    task = load_tasks()["summarizing"]
+    models = [ModelSpec(x, "fw", x) for x in "ABC"]
+    cfg = cfg_with(models, ModelSpec("judge", "fw", "judge"))
+    events = []
+    result = asyncio.run(race(cfg, load_tasks()["summarizing"], models, use_judge=True,
+                              transport=httpx.MockTransport(handler),
+                              on_event=lambda label, kind, payload: events.append((label, kind))))
+    by = {e.completion.label: e for e in result.entries}
+    assert sorted(log[:3]) == ["A", "B", "C"] and sorted(log[3:]) == ["A", "C"]  # retries come after every first try
+    assert by["A"].judge_score == 6.0 and by["B"].judge_score == 9.0
+    assert by["C"].judge_score is None and "failed twice" in by["C"].judge_reason
+    assert by["C"].quality == by["C"].auto_score
+    assert not any(e.judge_retry_pending for e in result.entries)
+    assert events.count(("A", "graded")) == 2 and events.count(("B", "graded")) == 1
 
-    async def go():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await judge_mod.judge(client, cfg, task, "an answer")
 
-    assert asyncio.run(go()).score == 6.0
+def test_no_answer_is_not_judged(tmp_path, monkeypatch):
+    import json as _json
 
-    replies = iter(["nope", "still nope"])
-    verdict = asyncio.run(go())
-    assert verdict.score is None and "no score" in verdict.reason
+    import arena.race as race_mod
+    from fake_server import sse
+
+    monkeypatch.setattr(race_mod, "RUNS_DIR", tmp_path)
+    judged = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if _json.loads(request.content)["model"] == "judge":
+            judged.append(1)
+        return httpx.Response(200, content=sse([{"choices": [{"index": 0, "delta": {"reasoning_content": "thinking..."},
+                                                              "finish_reason": "length"}]}]))
+
+    models = [ModelSpec("A", "fw", "a")]
+    cfg = cfg_with(models, ModelSpec("judge", "fw", "judge"))
+    result = asyncio.run(race(cfg, load_tasks()["summarizing"], models, use_judge=True,
+                              transport=httpx.MockTransport(handler)))
+    e = result.entries[0]
+    assert judged == [] and e.completion.truncated and e.judge_score is None and e.judge_reason == ""
 
 
 def test_parse_verdict_survives_braces_in_the_reason():

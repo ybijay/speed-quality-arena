@@ -324,7 +324,7 @@ function tick() {
   const now = performance.now();
   for (const L of Object.values(state.lanes)) {
     if (L.loading !== null) L.status.textContent = `loading model… ${((now - L.loading) / 1000).toFixed(0)}s`;
-    if (L.judging) L.status.textContent = `finished ${L.finishedAs}, judging… ${((now - L.judging) / 1000).toFixed(0)}s`
+    if (L.judging) L.status.textContent = `finished ${L.finishedAs}, ${L.judgeRetry ? "judging again" : "judging"}… ${((now - L.judging) / 1000).toFixed(0)}s`
                                           + ` (gives up at ${L.judgeLimit}s)`;
     if (L.start === null || L.done) continue;
     const secs = (now - L.start) / 1000;
@@ -384,20 +384,30 @@ function attachRaceHandlers(src, on) {
     state.finishOrder += 1;
     L.finishedAs = ordinal(state.finishOrder);
     L.lane.classList.add("finished");
-    L.status.textContent = `finished ${L.finishedAs}, grading…`;
+    L.status.textContent = c.truncated && !c.answer_chars ? "ran out of tokens, grading…" : `finished ${L.finishedAs}, grading…`;
     L.metrics[0].textContent = fmt(c.ttft_s, 2, "s");
     L.metrics[1].textContent = fmt(c.tokens_per_sec, 0) + (c.tokens_estimated ? "~" : "");
     L.metrics[2].textContent = `$${c.cost_usd.toFixed(4)}`;
   });
   on("judging", ({ label, limit_s }) => {
     const L = state.lanes[label]; L.judging = performance.now(); L.judgeLimit = limit_s;
+    L.judgeRetry = label in state.entries;  // already graded once: this is the queued retry
   });
   on("graded", ({ label, entry }) => {
     state.entries[label] = entry;
     const L = state.lanes[label]; L.judging = null;
     if (entry.completion.error) return;
-    L.status.textContent = entry.completion.truncated ? "ran out of tokens" : `finished ${L.finishedAs}`;
+    const c = entry.completion;
+    L.status.textContent = c.truncated ? "ran out of tokens" : `finished ${L.finishedAs}`;
+    L.lane.querySelector(".judge-why")?.remove();  // a retried verdict replaces the first one
+    if (c.truncated && !c.answer.trim()) {
+      L.score.replaceChildren("Quality ", el("b", { text: fmt(entry.quality, 0) }),
+                              ` · no answer: ran out of tokens while thinking, so nothing to grade`);
+      rankLanes();
+      return;
+    }
     const judged = entry.judge_score !== null ? ` · judge ${fmt(entry.judge_score, 1)}/10`
+                 : entry.judge_retry_pending ? " · judge failed, retrying after the others"
                  : entry.judge_reason ? " · judge failed, rubric only" : "";
     L.score.replaceChildren("Quality ", el("b", { text: fmt(entry.quality, 0) }), ` · rubric ${fmt(entry.auto_score, 0)}` + judged);
     if (entry.judge_reason) {

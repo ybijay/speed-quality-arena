@@ -56,7 +56,8 @@ def _race_event(label: str, kind: str, payload: Any, at: float) -> str | None:
         return _sse("delta", {"label": label, "kind": kind, "text": payload, "at": at})
     if kind == "done":
         data = _plain(payload)
-        data.pop("answer", None), data.pop("reasoning", None)
+        data["answer_chars"] = len(data.pop("answer", "").strip())
+        data.pop("reasoning", None)
         return _sse("done", {"label": label, "at": at, "completion": data})
     if kind == "graded":
         entry = _plain(payload)
