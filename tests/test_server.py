@@ -29,7 +29,9 @@ def events(text: str) -> list[tuple[str, dict]]:
 
 
 def test_page_and_lists(client):
-    assert "Speed vs Quality Arena" in client.get("/").text
+    page = client.get("/")
+    assert "Speed vs Quality Arena" in page.text and 'id="stop"' in page.text
+    assert page.headers["cache-control"] == "no-cache"
     listed = client.get("/api/tasks").json()
     assert {"coding", "reasoning", "summarizing"} <= {t["key"] for t in listed}
     assert sum(t["suite"] == "genbench" for t in listed) == 14
