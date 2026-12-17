@@ -107,7 +107,9 @@
   .key { display: inline-flex; gap: 6px; align-items: center; }
   .key i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
   .key i.band { width: 16px; border-radius: 3px; background: var(--good-band); outline: 1px solid var(--border); }
-  .hero { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+  .hero { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-bottom: 12px; }
+  .hero .rule { flex-basis: 100%; color: var(--text-tertiary); font-size: 13px; border-top: 1px solid var(--border);
+                padding-top: 8px; margin-top: 4px; }
   .hero .big { font-size: 22px; font-weight: 700; }
   .hero .why { color: var(--text-secondary); font-size: 14px; }
   .star { color: var(--best); }
@@ -592,6 +594,11 @@ function rankLanes() {
 
 const STOPPED = "stopped before it finished";  // the server's error text for a model cut off by Stop
 
+// Same rule as pick_best in race.py: the fastest model whose quality is at least this share of the top.
+const GOOD_ENOUGH = 0.9;
+const BEST_PICK_RULE = "Best pick = the fastest model whose quality is within 10% of the top score. "
+  + "#1 on the cards ranks by quality alone (then time).";
+
 const RACE_NOTE = "Quality = half rubric checks, half open-model judge. Ranked by quality, then time; unfinished runs last. Click a row for the checks and the answer. ~ = token count estimated.";
 
 function finish(best, entries, stopped = false) {
@@ -605,7 +612,7 @@ function finish(best, entries, stopped = false) {
   for (const [label, L] of Object.entries(state.lanes)) {
     L.lane.classList.toggle("winner", ranked.length > 1 && label === ranked[0]);
     L.lane.classList.toggle("loser", ranked.length > 1 && label === ranked[ranked.length - 1]);
-    if (label === best) L.place.textContent += " · ★ best pick";
+    if (label === best) { L.place.textContent += " · ★ best pick"; L.place.title = BEST_PICK_RULE; }
   }
   showResults(best, entries, stopped ? raceStopNote(entries) : null);
   $("#board-note").textContent = RACE_NOTE;
@@ -619,6 +626,18 @@ function raceStopNote(entries) {
 }
 
 // ------------------------------------------------------------------ results
+
+// The rule in plain words, with this run's numbers: the cutoff and which models made it.
+function bestPickRule(ok, top, suite) {
+  const cutoff = GOOD_ENOUGH * top;
+  const made = ok.filter((e) => e.quality >= cutoff).sort((x, y) => x.completion.total_s - y.completion.total_s);
+  const what = suite ? "average quality" : "quality";
+  const names = made.map((e) => `${e.completion.label} ${fmt(e.completion.total_s, 1, "s")}`).join(", ");
+  return `How the best pick is chosen: the fastest model whose ${what} is within 10% of the top score. `
+    + `Top score here is ${fmt(top, 0)}, so ${fmt(Math.ceil(cutoff * 10) / 10, cutoff % 1 ? 1 : 0)} or more qualifies `
+    + `(${made.length} did: ${names}). The #1 on the cards ranks by quality alone, then time. `
+    + "Runs that failed, gave no answer or were stopped don't count.";
+}
 
 // stopped: null, or [headline, detail] for a run that was stopped partway.
 function showResults(best, entries, stopped = null) {
@@ -645,7 +664,8 @@ function showResults(best, entries, stopped = null) {
       why += " It was both the fastest and the best.";
     }
     hero.replaceChildren(el("div", { class: "big" }, el("span", { class: "star", text: "★ " }), `Best pick: ${best}`),
-                         el("div", { class: "why", text: why }));
+                         el("div", { class: "why", text: why }),
+                         el("div", { class: "rule", text: bestPickRule(ok, top, !!b.suite) }));
   } else {
     hero.replaceChildren(el("div", { class: "why", text: "No model produced a gradable answer." }));
   }
@@ -721,7 +741,7 @@ function drawChart(entries, best) {
   // good-enough band
   const top = Math.max(...entries.map((e) => e.quality));
   if (top > 0) {
-    const bandLow = Math.max(qMin, 0.9 * top);
+    const bandLow = Math.max(qMin, GOOD_ENOUGH * top);
     svg.append(s("rect", { x: m.l, y: y(100), width: pw, height: y(bandLow) - y(100), fill: "var(--good-band)" }));
   }
   // grid + axes
