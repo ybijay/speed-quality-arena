@@ -26,7 +26,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 git clone https://github.com/ybijay/speed-quality-arena.git
 cd speed-quality-arena
 uv sync
-copy .env.example .env    # then put your Fireworks key in .env
+copy .env.example .env    # then put your keys in .env
 ```
 
 On macOS or Linux use `cp` instead of `copy`. `.env` is gitignored; keys never go in `arena.toml`.
@@ -41,6 +41,17 @@ uv run arena race coding -m "GLM 5.3 Flash" -m "MiniMax M3" --no-judge
 ```
 
 Each race is saved to `runs/<time>_<task>/results.json`, with each model's extracted answer.
+
+### Keys: Fireworks Platform vs Nexus
+
+They are separate accounts with separate keys, and both start with `fw_`:
+
+- `FIREWORKS_API_KEY`: a **Platform** key from app.fireworks.ai. Needed for the named models and the judge.
+  A Nexus key here fails with HTTP 403 "Your Nexus plan includes the Nexus router ... is not included".
+- `NEXUS_API_KEY`: a **Nexus** key from nexus.fireworks.ai (Settings > API Keys). Only the
+  "Nexus Auto" racer uses it. It sends model `auto`, which picks an open model per request; the
+  scoreboard shows which one it picked, e.g. `Nexus Auto → glm-5p3`. Try it alone with
+  `uv run arena race reasoning -m "Nexus Auto" --no-judge`.
 
 ### Local models (Ollama)
 

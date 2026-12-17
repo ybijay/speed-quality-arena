@@ -116,3 +116,33 @@ def test_race_end_to_end(tmp_path, monkeypatch):
     assert result.best == "Good"
     assert (tmp_path / result.folder.split("/")[-1] / "results.json").exists()
     assert ("Good", "start") in events and ("Good", "graded") in events
+
+
+def test_router_served_model_is_recorded_and_priced():
+    spec = ModelSpec("Nexus Auto", "fw", "auto", served_prices={"glm-5p3": [1.0, 2.0]})
+    cfg = cfg_with([spec])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        from fake_server import sse
+        chunks = [
+            {"model": "accounts/fireworks/models/glm-5p3", "choices": [{"index": 0, "delta": {"content": "pong"}}]},
+            {"model": "accounts/fireworks/models/glm-5p3", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 1000, "completion_tokens": 200}},
+        ]
+        return httpx.Response(200, content=sse(chunks), headers={"content-type": "text/event-stream"})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await stream_chat(client, cfg.providers["fw"], spec, [], max_tokens=5, temperature=0, timeout_s=5)
+
+    out = asyncio.run(go())
+    assert out.served_model == "accounts/fireworks/models/glm-5p3"
+    assert out.cost_usd == pytest.approx((1000 * 1.0 + 200 * 2.0) / 1e6)
+
+
+def test_arena_toml_has_nexus_auto():
+    from arena.config import load_config
+    cfg = load_config()
+    spec = cfg.find("Nexus Auto")
+    assert spec is not None and spec.model == "auto"
+    assert cfg.provider_for(spec).api_key_env == "NEXUS_API_KEY"
