@@ -41,6 +41,7 @@ class Completion:
     tokens_estimated: bool = False  # True when the server didn't report usage and we estimated from text
     cost_usd: float = 0.0
     finish_reason: str | None = None
+    load_s: float | None = None  # local models: time to load before the race, not counted in ttft/total
     truncated: bool = False  # the server stopped at max_tokens ("length"), often mid-reasoning
     error: str | None = None
 

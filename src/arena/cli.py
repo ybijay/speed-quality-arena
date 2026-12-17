@@ -55,7 +55,13 @@ class LiveBoard:
 
     def on_event(self, label: str, kind: str, payload: object) -> None:
         row = self.state[label]
-        if kind == "start":
+        if kind == "warmup":
+            row["status"] = "loading model"
+        elif kind == "warmed":
+            info = payload if isinstance(payload, dict) else {}
+            row["status"] = (f"[red]load failed[/]" if info.get("error")
+                             else f"loaded in {info.get('load_s', 0):.1f}s")
+        elif kind == "start":
             row["status"], row["start"] = "sending", payload
         elif kind in ("reasoning", "answer"):
             row["status"] = "thinking" if kind == "reasoning" else "answering"
@@ -96,6 +102,8 @@ def scoreboard(result: RaceResult) -> Table:
         if c.error:
             table.add_row(name, f"[red]{c.error[:60]}[/]", "", "", "", "", "", "")
             continue
+        if c.load_s and c.load_s > 1:
+            name += f" [dim](+{c.load_s:.0f}s load)[/]"
         if c.truncated:
             name += " [yellow](hit max_tokens)[/]"
         table.add_row(

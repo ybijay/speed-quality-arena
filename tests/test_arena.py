@@ -206,3 +206,60 @@ def test_reasoning_effort_is_sent_only_when_set():
     asyncio.run(go(ModelSpec("A", "fw", "a", reasoning_effort="low")))
     asyncio.run(go(ModelSpec("B", "fw", "b")))
     assert sent[0]["reasoning_effort"] == "low" and "reasoning_effort" not in sent[1]
+
+
+def test_local_models_warm_up_before_the_race(tmp_path, monkeypatch):
+    import json as _json
+
+    import arena.race as race_mod
+    from fake_server import sse
+
+    monkeypatch.setattr(race_mod, "RUNS_DIR", tmp_path)
+    order = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/generate":
+            order.append(("warmup", _json.loads(request.content)["model"]))
+            return httpx.Response(200, json={"done": True})
+        model = _json.loads(request.content)["model"]
+        order.append(("chat", model))
+        return httpx.Response(200, content=sse([{"choices": [{"index": 0, "delta": {"content": GOOD_SUMMARY}, "finish_reason": "stop"}]}]))
+
+    providers = {
+        "fw": Provider("fw", "https://fake.test/v1", api_key="k"),
+        "ollama": Provider("ollama", "http://blueboy.test:11434/v1", stream_usage_option=True, warmup=True),
+    }
+    models = [ModelSpec("Hosted", "fw", "hosted"), ModelSpec("Local", "ollama", "qwen")]
+    cfg = Config(providers, models, None, RunSettings(max_tokens=64, temperature=0, timeout_s=5))
+    events = []
+    result = asyncio.run(race(cfg, load_tasks()["summarizing"], models, use_judge=False,
+                              transport=httpx.MockTransport(handler),
+                              on_event=lambda label, kind, payload: events.append((label, kind))))
+    assert order[0] == ("warmup", "qwen")  # loaded before anyone started
+    assert {o for o in order[1:]} == {("chat", "hosted"), ("chat", "qwen")}
+    by = {e.completion.label: e.completion for e in result.entries}
+    assert by["Local"].load_s is not None and by["Hosted"].load_s is None
+    assert events.index(("Local", "warmed")) < events.index(("Hosted", "start"))
+
+
+def test_judge_retries_once_then_reports_why(monkeypatch):
+    from arena import judge as judge_mod
+    from fake_server import sse
+
+    replies = iter(["no json here", '{"score": 6, "reason": "fine"}'])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse([{"choices": [{"index": 0, "delta": {"content": next(replies)}, "finish_reason": "stop"}]}]))
+
+    cfg = cfg_with([], ModelSpec("judge", "fw", "judge"))
+    task = load_tasks()["summarizing"]
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await judge_mod.judge(client, cfg, task, "an answer")
+
+    assert asyncio.run(go()).score == 6.0
+
+    replies = iter(["nope", "still nope"])
+    verdict = asyncio.run(go())
+    assert verdict.score is None and "no score" in verdict.reason

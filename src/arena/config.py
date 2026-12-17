@@ -23,6 +23,7 @@ class Provider:
     api_key: str | None = None
     api_key_env: str | None = None
     stream_usage_option: bool = False  # send stream_options.include_usage (Ollama needs it, Fireworks doesn't)
+    warmup: bool = False  # preload models before a race (Ollama), so load time isn't counted as first token
 
 
 @dataclass
@@ -44,9 +45,10 @@ class ModelSpec:
 
 @dataclass
 class RunSettings:
-    max_tokens: int = 16384
-    temperature: float = 0.2
-    timeout_s: float = 300.0
+    max_tokens: int = 32768
+    temperature: float = 0.0
+    timeout_s: float = 600.0
+    warmup: bool = True  # preload local models before the race starts
 
 
 @dataclass
@@ -81,6 +83,7 @@ def _provider(name: str, raw: dict) -> Provider:
         api_key=os.environ.get(key_env) or None if key_env else None,
         api_key_env=key_env,
         stream_usage_option=raw.get("stream_usage_option", name == "ollama"),
+        warmup=raw.get("warmup", name == "ollama"),
     )
 
 

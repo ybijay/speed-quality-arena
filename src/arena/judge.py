@@ -63,16 +63,25 @@ async def judge(client: httpx.AsyncClient, cfg: Config, task: Task, answer: str)
     prompt = JUDGE_PROMPT.format(
         prompt=task.prompt[:MAX_PROMPT_CHARS], goal=task.test.goal, answer=answer[:MAX_ANSWER_CHARS]
     )
-    result = await stream_chat(
-        client,
-        cfg.provider_for(cfg.judge),
-        cfg.judge,
-        [{"role": "user", "content": prompt}],
-        max_tokens=8192,
-        temperature=0.0,
-        timeout_s=cfg.run.timeout_s,
-    )
-    if result.error:
-        return Verdict(None, f"judge error: {result.error}", result.cost_usd)
-    score, reason = parse_verdict(result.answer)
-    return Verdict(score, reason, result.cost_usd)
+    # A judge reply can fail (a network error, or a thinking model that never gets to the JSON), and
+    # quality without the judge isn't comparable with the others, so try twice.
+    cost, problem = 0.0, ""
+    for _attempt in range(2):
+        result = await stream_chat(
+            client,
+            cfg.provider_for(cfg.judge),
+            cfg.judge,
+            [{"role": "user", "content": prompt}],
+            max_tokens=16384,
+            temperature=0.0,
+            timeout_s=cfg.run.timeout_s,
+        )
+        cost += result.cost_usd
+        if result.error:
+            problem = f"judge error: {result.error}"
+            continue
+        score, reason = parse_verdict(result.answer)
+        if score is not None:
+            return Verdict(score, reason, cost)
+        problem = reason + (" (judge ran out of tokens)" if result.truncated else "")
+    return Verdict(None, problem, cost)
