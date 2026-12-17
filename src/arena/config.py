@@ -23,7 +23,10 @@ class Provider:
     api_key: str | None = None
     api_key_env: str | None = None
     stream_usage_option: bool = False  # send stream_options.include_usage (Ollama needs it, Fireworks doesn't)
-    warmup: bool = False  # preload models before a race (Ollama), so load time isn't counted as first token
+    # How to get a local model ready before a race, so loading isn't counted as time to first token:
+    # "ollama" preloads it with an empty generate request; "health" waits for GET /health to say loaded
+    # (Strata). None for hosted providers, whose models are always loaded.
+    warmup: str | None = None
 
 
 @dataclass
@@ -38,6 +41,8 @@ class ModelSpec:
     # Tokens the model can take in; tests with longer prompts are skipped for it (and left out of
     # everyone's suite averages). Unset = big enough for anything (hosted models).
     context_window: int | None = None
+    # Extra fields for this model's request body, e.g. { chat_template_kwargs = { enable_thinking = false } }
+    extra_body: dict = field(default_factory=dict)
     # Fireworks' reasoning_effort for models that think: "low", "medium", "high", ... or a token cap.
     # Unset sends nothing, so the model uses its own default.
     reasoning_effort: str | int | None = None
@@ -75,6 +80,16 @@ class Config:
         return None
 
 
+def _warmup_kind(value) -> str | None:
+    if value is True:
+        return "ollama"
+    if value in (False, None, "", "none"):
+        return None
+    if value not in ("ollama", "health"):
+        raise ConfigError(f"warmup must be \"ollama\", \"health\" or false, not {value!r}")
+    return value
+
+
 def _provider(name: str, raw: dict) -> Provider:
     base_url = os.environ.get(raw.get("base_url_env", ""), "") or raw.get("base_url", "")
     if not base_url:
@@ -86,7 +101,7 @@ def _provider(name: str, raw: dict) -> Provider:
         api_key=os.environ.get(key_env) or None if key_env else None,
         api_key_env=key_env,
         stream_usage_option=raw.get("stream_usage_option", name == "ollama"),
-        warmup=raw.get("warmup", name == "ollama"),
+        warmup=_warmup_kind(raw.get("warmup", "ollama" if name == "ollama" else None)),
     )
 
 

@@ -28,6 +28,7 @@ SPEEDS = {
     "nemotron-lightning-3p5-30b-a3b": (0.2, 300, BAD_SUMMARY),
     "auto": (0.6, 140, GOOD_SUMMARY),
     "qwen3.6:35b-a3b-coding-mtp-q4_K_M": (1.0, 60, GOOD_SUMMARY),
+    "qwen4-35b-a3b-q4_k_m": (0.8, 83, GOOD_SUMMARY),
 }
 
 
@@ -35,6 +36,8 @@ LOADED: list[bool] = []
 
 
 async def handler(request: httpx.Request) -> httpx.Response:
+    if request.url.path.endswith("/health"):  # Strata: loaded from the start in the demo
+        return httpx.Response(200, json={"status": "ok", "loaded": True})
     if request.url.path.endswith("/api/generate"):  # Ollama loading the local model, slow only the first time
         await asyncio.sleep(0 if LOADED else 3)
         LOADED.append(True)

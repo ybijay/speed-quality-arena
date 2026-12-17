@@ -81,15 +81,45 @@ uv run arena suite genbench              # or pick "Full GenBench suite" on the 
 It prints each test's scores as it goes, then a table per model: average quality, total and median
 time, median time to first token and tokens/sec, and cost, plus the suite's best pick. Averages only
 use the tests every model answered: a model whose `context_window` in `arena.toml` is too small for a
-long-context test (Blueboy's Qwen at 32K skips the 48K log) leaves that test out for everyone.
+long-context test (Qwen3.6 on Ollama at 32K skips the 48K log) leaves that test out for everyone.
 Long-context tests are graded by their rubric alone, since the log is too big to hand the judge.
 Saved suites reopen from **Past runs**.
 
-### Local models (Ollama)
+### Local model (Qwen4 on Strata)
 
-The last model in `arena.toml` is Qwen3.6 on Blueboy's Ollama. It is off by default; set
-`enabled = true` when you're on the same network. The address comes from `OLLAMA_BASE_URL` in `.env`
-(Ollama's OpenAI-compatible API, ending in `/v1`).
+The local racer is Qwen4 35B-A3B served by Strata (the Pascal build) on Blueboy, with a 64K context, so
+it also runs the 48K GenBench log. Strata listens only on Blueboy's loopback, so Hanuman reaches it
+through an SSH tunnel. Before a race:
+
+1. **Start Strata on Blueboy** (in its own terminal; leave it open):
+
+   ```bash
+   cd ~/strata-qwen4-bench-20261212 && bash serve_blueboy.sh ollama
+   ```
+
+   This unloads Ollama's models while Strata runs and puts them back when it stops. Loading takes a
+   couple of minutes; it's ready when `curl -fsS http://127.0.0.1:18100/health` shows `"loaded": true`.
+
+2. **Open the tunnel from Hanuman** (a separate PowerShell window; leave it open, it prints nothing):
+
+   ```powershell
+   ssh -N -L 127.0.0.1:18100:127.0.0.1:18100 ubuntu-llm
+   ```
+
+   Use whichever SSH alias reaches Blueboy (`ubuntu-llm` or `blueboy`). Check it from Hanuman with
+   `curl.exe -fsS http://127.0.0.1:18100/health`.
+
+3. **Race** as usual (`uv run arena web` or `uv run arena race ...`). The arena checks `/health`
+   first; if Strata or the tunnel isn't up, the Qwen4 lane fails at once with "not ready" instead of
+   waiting for a timeout. The address comes from `STRATA_BASE_URL` in `.env`
+   (default `http://127.0.0.1:18100/v1`).
+
+When you're done, press Ctrl+C in the Strata terminal and the tunnel window, then run `ollama ps` on
+Blueboy to confirm the Ollama models came back.
+
+Qwen4 thinks before it answers. To race it with thinking off, uncomment its `extra_body` line in
+`arena.toml`. The previous racer, Qwen3.6 on Blueboy's Ollama (`OLLAMA_BASE_URL`), is still in
+`arena.toml` with `enabled = false`; race one or the other, since Strata unloads Ollama's models.
 
 ## Adding tasks and models
 
