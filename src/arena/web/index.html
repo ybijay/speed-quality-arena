@@ -69,7 +69,7 @@
   .error-box { color: var(--critical); font-size: 14px; }
   button.stop { background: none; color: var(--critical); border: 2px solid var(--critical); border-radius: 10px;
                 padding: 8px 18px; font-weight: 600; cursor: pointer; }
-  button.stop:disabled { opacity: 0.5; cursor: progress; }
+  button.stop:disabled { opacity: 0.35; cursor: default; }
   .stopped-banner { border: 2px solid var(--critical); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px;
                     color: var(--critical); font-weight: 600; }
   .stopped-banner span { display: block; color: var(--text-secondary); font-weight: 400; font-size: 14px; margin-top: 2px; }
@@ -157,7 +157,7 @@
     <div class="row">
       <span class="label"></span>
       <button class="go" id="go">Start race</button>
-      <button class="stop" id="stop" hidden>■ Stop</button>
+      <button class="stop" id="stop" disabled title="Stops the race or suite that is running">■ Stop race</button>
       <label class="chip"><input type="checkbox" id="judge" checked> Judge with an open model</label>
       <span style="flex:1"></span>
       <label class="muted" style="font-size:13px">Past runs <select id="runs"><option value="">Choose…</option></select></label>
@@ -442,9 +442,10 @@ function openStream(url, onResult, what) {
   return { src, on };
 }
 
+// The Stop button is always on the page, next to Start race; it only works while something runs.
 function showStop(on) {
   const b = $("#stop");
-  b.hidden = !on; b.disabled = false; b.textContent = "■ Stop";
+  b.disabled = !on; b.textContent = "■ Stop race";
   if (!on) state.runId = null;
 }
 
@@ -458,7 +459,7 @@ async function stopRun() {
     const r = await fetch(`/api/stop/${encodeURIComponent(state.runId)}`, { method: "POST" });
     if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
   } catch (e) {
-    b.disabled = false; b.textContent = "■ Stop";
+    b.disabled = false; b.textContent = "■ Stop race";
     $("#error").textContent = `Couldn't stop: ${e.message}`;
   }
 }
