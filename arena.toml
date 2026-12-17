@@ -58,6 +58,13 @@ price_in = 0.30
 price_out = 1.20
 
 [[models]]
+label = "MiniMax M4"
+provider = "fireworks"
+model = "accounts/fireworks/models/minimax-m4"   # Fireworks serverless; price from its model page, Dec 17
+price_in = 0.80
+price_out = 3.10
+
+[[models]]
 label = "Nemotron Lightning 30B-A3B"
 provider = "fireworks"
 model = "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b"
