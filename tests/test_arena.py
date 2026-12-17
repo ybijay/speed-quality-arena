@@ -76,7 +76,8 @@ def test_split_think():
 
 def test_tasks_load_and_summary_rubric_separates_good_from_bad(tmp_path):
     tasks = load_tasks()
-    assert set(tasks) == {"coding", "reasoning", "summarizing"}
+    assert {"coding", "reasoning", "summarizing"} <= set(tasks)
+    assert len([t for t in tasks.values() if t.suite == "genbench"]) == 14
     task = tasks["summarizing"]
     good = auto_grade(task, GOOD_SUMMARY, tmp_path / "good")
     bad = auto_grade(task, BAD_SUMMARY, tmp_path / "bad")

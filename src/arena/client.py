@@ -42,6 +42,7 @@ class Completion:
     cost_usd: float = 0.0
     finish_reason: str | None = None
     load_s: float | None = None  # local models: time to load before the race, not counted in ttft/total
+    skipped: bool = False  # not run: the prompt doesn't fit the model's context window
     truncated: bool = False  # the server stopped at max_tokens ("length"), often mid-reasoning
     error: str | None = None
 

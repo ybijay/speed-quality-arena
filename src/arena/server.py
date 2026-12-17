@@ -14,10 +14,12 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from arena import race as race_mod
 from arena.config import Config, ConfigError, load_config
-from arena.tasks import load_tasks
+from arena import suite as suite_mod
+from arena.tasks import load_tasks, suite_tasks
 
 WEB_DIR = Path(__file__).parent / "web"
 SHOWN_TEXT = 20000  # most characters of an answer sent to the page in the final results
+SHOWN_PROMPT = 6000  # most characters of a prompt shown on the page (long-context logs are far longer)
 
 
 def _plain(value: Any) -> Any:
@@ -42,6 +44,25 @@ def _failed(error: str) -> StreamingResponse:
     return StreamingResponse(one(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
+def _race_event(label: str, kind: str, payload: Any, at: float) -> str | None:
+    if kind in ("start", "warmup"):
+        return _sse(kind, {"label": label, "at": at})
+    if kind == "warmed":
+        return _sse("warmed", {"label": label, "at": at, **payload})
+    if kind in ("reasoning", "answer"):
+        return _sse("delta", {"label": label, "kind": kind, "text": payload, "at": at})
+    if kind == "done":
+        data = _plain(payload)
+        data.pop("answer", None), data.pop("reasoning", None)
+        return _sse("done", {"label": label, "at": at, "completion": data})
+    if kind == "graded":
+        entry = _plain(payload)
+        entry["completion"].pop("reasoning", None)
+        entry["completion"]["answer"] = entry["completion"]["answer"][:SHOWN_TEXT]
+        return _sse("graded", {"label": label, "at": at, "entry": entry})
+    return None
+
+
 def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     """transport: only for tests, to answer model calls with a fake server."""
     app = FastAPI(title="Speed vs Quality Arena")
@@ -52,10 +73,14 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
 
     @app.get("/api/tasks")
     def tasks() -> list[dict]:
-        return [
-            {"key": t.key, "title": t.title, "goal": t.test.goal, "prompt": t.prompt}
-            for t in load_tasks().values()
-        ]
+        out = []
+        for t in load_tasks().values():
+            prompt = t.prompt
+            if len(prompt) > SHOWN_PROMPT:
+                prompt = prompt[:SHOWN_PROMPT] + f"\n\n… ({len(prompt):,} characters in all)"
+            out.append({"key": t.key, "title": t.title, "goal": t.test.goal, "prompt": prompt,
+                        "suite": t.suite, "category": t.test.category, "judged": t.judged})
+        return out
 
     @app.get("/api/models")
     def models() -> list[dict]:
@@ -66,6 +91,54 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
             for s in cfg.models
         ]
 
+    def _setup(models: list[str]) -> tuple[Config, dict, list] | StreamingResponse:
+        try:
+            cfg = load_config()
+            all_tasks = load_tasks()
+        except ConfigError as exc:
+            return _failed(str(exc))
+        wanted = [m for m in models if m.strip()]
+        specs = [cfg.find(m) for m in wanted] if wanted else [s for s in cfg.models if s.enabled]
+        unknown = [m for m, s in zip(wanted, specs) if s is None]
+        if unknown:
+            return _failed("no model named " + ", ".join(repr(m) for m in unknown) + " in arena.toml")
+        if not specs:
+            return _failed("no models chosen")
+        return cfg, all_tasks, specs
+
+    def _stream(begin: dict, work, final) -> StreamingResponse:
+        """Run work(put) in the background, turning what it puts on the queue into SSE events."""
+        queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+
+        async def produce():
+            try:
+                return await work(queue.put_nowait)
+            finally:
+                queue.put_nowait(None)
+
+        async def stream():
+            yield _sse("begin", begin)
+            runner = asyncio.create_task(produce())
+            loop = asyncio.get_running_loop()
+            t0 = loop.time()
+            while (item := await queue.get()) is not None:
+                kind, payload = item
+                if kind == "race":
+                    event = _race_event(*payload, at=round(loop.time() - t0, 3))
+                    if event:
+                        yield event
+                else:
+                    yield _sse(kind, payload)
+            try:
+                result = await runner
+            except Exception as exc:  # report it on the page rather than drop the stream
+                yield _sse("failed", {"error": f"{type(exc).__name__}: {exc}"})
+                return
+            yield _sse("result", final(result))
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
     @app.get("/api/race")
     async def run_race(
         task: str,
@@ -74,88 +147,71 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     ) -> StreamingResponse:
         # A browser's EventSource can't read an error response's body, so problems with the request
         # are sent as a "failed" event the page can show.
-        try:
-            cfg = load_config()
-            all_tasks = load_tasks()
-        except ConfigError as exc:
-            return _failed(str(exc))
+        setup = _setup(models)
+        if isinstance(setup, StreamingResponse):
+            return setup
+        cfg, all_tasks, specs = setup
         if task not in all_tasks:
             return _failed(f"unknown task '{task}'")
-        wanted = [m for m in models if m.strip()]
-        specs = [cfg.find(m) for m in wanted] if wanted else [s for s in cfg.models if s.enabled]
-        unknown = [m for m, s in zip(wanted, specs) if s is None]
-        if unknown:
-            return _failed("no model named " + ", ".join(repr(m) for m in unknown) + " in arena.toml")
-        if not specs:
-            return _failed("no models chosen")
 
-        queue: asyncio.Queue[tuple[str, str, Any] | None] = asyncio.Queue()
+        async def work(put):
+            return await race_mod.race(cfg, all_tasks[task], specs, use_judge=judge, transport=transport,
+                                       on_event=lambda label, kind, payload: put(("race", (label, kind, payload))))
 
-        def on_event(label: str, kind: str, payload: Any) -> None:
-            queue.put_nowait((label, kind, payload))
+        return _stream({"task": task, "models": [s.label for s in specs], "judge": judge}, work,
+                       lambda r: {"best": r.best, "folder": r.folder, "judge_cost_usd": r.judge_cost_usd})
 
-        async def produce() -> race_mod.RaceResult:
-            try:
-                return await race_mod.race(cfg, all_tasks[task], specs, use_judge=judge,
-                                           on_event=on_event, transport=transport)
-            finally:
-                queue.put_nowait(None)
+    @app.get("/api/suite")
+    async def run_suite_route(
+        suite: str = "genbench",
+        models: list[str] = Query([]),
+        judge: bool = True,
+    ) -> StreamingResponse:
+        setup = _setup(models)
+        if isinstance(setup, StreamingResponse):
+            return setup
+        cfg, all_tasks, specs = setup
+        chosen = suite_tasks(all_tasks, suite)
+        if not chosen:
+            return _failed(f"no tests in suite '{suite}'")
 
-        async def stream():
-            sse = _sse
-            yield sse("begin", {"task": task, "models": [s.label for s in specs], "judge": judge})
-            runner = asyncio.create_task(produce())
-            loop = asyncio.get_running_loop()
-            t0 = loop.time()
-            while (item := await queue.get()) is not None:
-                label, kind, payload = item
-                at = round(loop.time() - t0, 3)
-                if kind == "start":
-                    yield sse("start", {"label": label, "at": at})
-                elif kind == "warmup":
-                    yield sse("warmup", {"label": label, "at": at})
-                elif kind == "warmed":
-                    yield sse("warmed", {"label": label, "at": at, **payload})
-                elif kind in ("reasoning", "answer"):
-                    yield sse("delta", {"label": label, "kind": kind, "text": payload, "at": at})
-                elif kind == "done":
-                    data = _plain(payload)
-                    data.pop("answer", None), data.pop("reasoning", None)
-                    yield sse("done", {"label": label, "at": at, "completion": data})
-                elif kind == "graded":
-                    entry = _plain(payload)
-                    entry["completion"].pop("reasoning", None)
-                    entry["completion"]["answer"] = entry["completion"]["answer"][:SHOWN_TEXT]
-                    yield sse("graded", {"label": label, "at": at, "entry": entry})
-            try:
-                result = await runner
-            except Exception as exc:  # report it on the page rather than drop the stream
-                yield sse("failed", {"error": f"{type(exc).__name__}: {exc}"})
-                return
-            yield sse("result", {"best": result.best, "folder": result.folder,
-                                 "judge_cost_usd": result.judge_cost_usd})
+        async def work(put):
+            return await suite_mod.run_suite(cfg, suite, chosen, specs, use_judge=judge, transport=transport,
+                                             on_event=lambda kind, payload: put((kind, payload)))
 
-        return StreamingResponse(stream(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        begin = {"suite": suite, "models": [s.label for s in specs], "judge": judge,
+                 "tests": [{"key": t.key, "title": t.title} for t in chosen]}
+        return _stream(begin, work, lambda r: r.to_dict())
 
     @app.get("/api/runs")
     def runs() -> list[dict]:
+        """Saved races and suites, newest first."""
         out = []
-        for path in sorted(race_mod.RUNS_DIR.glob("*/results.json"), reverse=True)[:50]:
+        found = [*race_mod.RUNS_DIR.glob("*/results.json"), *race_mod.RUNS_DIR.glob("*/suite.json")]
+        for path in sorted(found, key=lambda p: p.parent.name, reverse=True)[:60]:
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            out.append({"id": path.parent.name, "task": data.get("task"), "title": data.get("title"),
-                        "started_at": data.get("started_at"), "best": data.get("best"),
-                        "models": len(data.get("entries", []))})
+            if path.name == "suite.json":
+                out.append({"id": path.parent.name, "kind": "suite", "task": data.get("suite"),
+                            "title": data.get("title"), "started_at": data.get("started_at"),
+                            "best": data.get("best"), "models": len(data.get("models", [])),
+                            "tests": len(data.get("tests", []))})
+            else:
+                out.append({"id": path.parent.name, "kind": "race", "task": data.get("task"),
+                            "title": data.get("title"), "started_at": data.get("started_at"),
+                            "best": data.get("best"), "models": len(data.get("entries", []))})
         return out
 
     @app.get("/api/runs/{run_id}")
     def run(run_id: str) -> dict:
-        path = race_mod.RUNS_DIR / run_id / "results.json"
-        if "/" in run_id or "\\" in run_id or ".." in run_id or not path.is_file():
+        if "/" in run_id or "\\" in run_id or ".." in run_id:
             raise HTTPException(404, "no such run")
-        return json.loads(path.read_text(encoding="utf-8"))
+        for name, kind in (("results.json", "race"), ("suite.json", "suite")):
+            path = race_mod.RUNS_DIR / run_id / name
+            if path.is_file():
+                return {"kind": kind, **json.loads(path.read_text(encoding="utf-8"))}
+        raise HTTPException(404, "no such run")
 
     return app

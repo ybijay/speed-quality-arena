@@ -31,9 +31,13 @@ SPEEDS = {
 }
 
 
+LOADED: list[bool] = []
+
+
 async def handler(request: httpx.Request) -> httpx.Response:
-    if request.url.path.endswith("/api/generate"):  # Ollama loading the local model
-        await asyncio.sleep(3)
+    if request.url.path.endswith("/api/generate"):  # Ollama loading the local model, slow only the first time
+        await asyncio.sleep(0 if LOADED else 3)
+        LOADED.append(True)
         return httpx.Response(200, json={"done": True})
     body = json.loads(request.content)
     model = body["model"].rsplit("/", 1)[-1]

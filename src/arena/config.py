@@ -35,6 +35,9 @@ class ModelSpec:
     price_out: float = 0.0  # USD per 1M output tokens
     enabled: bool = True
     max_tokens: int | None = None  # overrides [run] max_tokens for this model
+    # Tokens the model can take in; tests with longer prompts are skipped for it (and left out of
+    # everyone's suite averages). Unset = big enough for anything (hosted models).
+    context_window: int | None = None
     # Fireworks' reasoning_effort for models that think: "low", "medium", "high", ... or a token cap.
     # Unset sends nothing, so the model uses its own default.
     reasoning_effort: str | int | None = None
