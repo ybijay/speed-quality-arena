@@ -168,6 +168,10 @@ async def stream_chat(
     price_in, price_out = spec.price_in, spec.price_out
     if out.served_model and spec.served_prices:
         served = out.served_model.rsplit("/", 1)[-1]
-        price_in, price_out = spec.served_prices.get(served, (price_in, price_out))
+        # Longest listed id that the served id starts with, so "deepseek-v4p1-flash-1214-ultrafast"
+        # is priced as "deepseek-v4p1-flash".
+        matches = [k for k in spec.served_prices if served == k or served.startswith(k + "-")]
+        if matches:
+            price_in, price_out = spec.served_prices[max(matches, key=len)]
     out.cost_usd = round((out.prompt_tokens * price_in + out.completion_tokens * price_out) / 1e6, 6)
     return out

@@ -139,6 +139,19 @@ def test_router_served_model_is_recorded_and_priced():
     assert out.served_model == "accounts/fireworks/models/glm-5p3"
     assert out.cost_usd == pytest.approx((1000 * 1.0 + 200 * 2.0) / 1e6)
 
+    spec.served_prices = {"glm-5p3": [9.0, 9.0], "glm": [1.0, 2.0]}
+    chunks_model = "glm-5p3-ultrafast"
+    def handler2(request):
+        from fake_server import sse
+        return httpx.Response(200, content=sse([{"model": chunks_model, "choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}],
+                                                 "usage": {"prompt_tokens": 1000, "completion_tokens": 200}}]),
+                              headers={"content-type": "text/event-stream"})
+    async def go2():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler2)) as client:
+            return await stream_chat(client, cfg.providers["fw"], spec, [], max_tokens=5, temperature=0, timeout_s=5)
+    out = asyncio.run(go2())
+    assert out.cost_usd == pytest.approx((1000 * 9.0 + 200 * 9.0) / 1e6)
+
 
 def test_arena_toml_has_nexus_auto():
     from arena.config import load_config
