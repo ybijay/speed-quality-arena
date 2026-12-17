@@ -92,14 +92,18 @@
   .lane-score { font-size: 13px; color: var(--text-secondary); }
   .lane-score b { color: var(--text-primary); }
 
-  .results { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; align-items: start; }
-  @media (max-width: 900px) { .results { grid-template-columns: 1fr; } }
+  .results { display: grid; grid-template-columns: 1fr; gap: 16px; }
+  .chart-head { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; font-size: 13px;
+                color: var(--text-secondary); margin-bottom: 6px; }
+  .key { display: inline-flex; gap: 6px; align-items: center; }
+  .key i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+  .key i.band { width: 16px; border-radius: 3px; background: var(--good-band); outline: 1px solid var(--border); }
   .hero { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
   .hero .big { font-size: 22px; font-weight: 700; }
   .hero .why { color: var(--text-secondary); font-size: 14px; }
   .star { color: var(--best); }
-  svg text { fill: var(--text-secondary); font-size: 12px; }
-  svg .dot-label { fill: var(--text-primary); font-size: 12px; }
+  svg text { fill: var(--text-secondary); font-size: 13px; }
+  svg .dot-label { fill: var(--text-primary); font-size: 14px; }
   .tooltip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
              border-radius: 8px; padding: 8px 10px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.15);
              display: none; z-index: 10; min-width: 180px; }
@@ -151,7 +155,13 @@
     <div class="panel hero" id="hero"></div>
     <div class="results">
       <div class="panel">
-        <div class="muted" style="font-size:13px;margin-bottom:4px">Quality against total time. Up and to the left is better; the shaded band is within 90% of the top score.</div>
+        <div class="chart-head">
+          <span>Quality against total time. Up and to the left is better.</span>
+          <span class="key"><i style="background:var(--best)"></i>best pick</span>
+          <span class="key"><i style="background:var(--accent)"></i>other models</span>
+          <span class="key"><i class="band"></i>good enough (within 90% of the top score)</span>
+          <span id="axis-note"></span>
+        </div>
         <div id="chart"></div>
       </div>
       <div class="panel">
@@ -423,11 +433,19 @@ function drawChart(entries, best) {
   const box = $("#chart");
   box.replaceChildren();
   if (!entries.length) return;
-  const W = 560, H = 360, m = { l: 48, r: 24, t: 16, b: 44 };
+  const W = 1000, H = 440, m = { l: 56, r: 30, t: 20, b: 50 };
   const pw = W - m.l - m.r, ph = H - m.t - m.b;
-  const maxT = Math.max(...entries.map((e) => e.completion.total_s)) * 1.12 || 1;
-  const x = (t) => m.l + (t / maxT) * pw;
-  const y = (q) => m.t + ph - (q / 100) * ph;
+  const times = entries.map((e) => Math.max(0.05, e.completion.total_s));
+  const lo = Math.min(...times), hi = Math.max(...times);
+  // When times span a wide range, a log axis keeps the fast models from piling up at the left.
+  const log = hi / lo >= 6;
+  const tMin = log ? lo / 1.4 : 0, tMax = log ? hi * 1.4 : hi * 1.12 || 1;
+  const x = log ? (t) => m.l + (Math.log(Math.max(t, 0.05) / tMin) / Math.log(tMax / tMin)) * pw
+                : (t) => m.l + (t / tMax) * pw;
+  // Zoom the quality axis to the data, in steps of 10, keeping room below the lowest point.
+  const qMin = Math.max(0, Math.floor((Math.min(...entries.map((e) => e.quality)) - 8) / 10) * 10);
+  const y = (q) => m.t + ph - ((q - qMin) / (100 - qMin)) * ph;
+  $("#axis-note").textContent = log ? "Time axis is logarithmic." : "";
   const NS = "http://www.w3.org/2000/svg";
   const s = (tag, attrs, text) => {
     const n = document.createElementNS(NS, tag);
@@ -436,31 +454,34 @@ function drawChart(entries, best) {
     return n;
   };
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
-                         "aria-label": "Scatter chart of quality against total time; the scoreboard beside it has the same numbers" });
+                         "aria-label": "Scatter chart of quality against total time; the scoreboard below has the same numbers" });
   // good-enough band
   const top = Math.max(...entries.map((e) => e.quality));
   if (top > 0) {
-    svg.append(s("rect", { x: m.l, y: y(100), width: pw, height: y(0.9 * top) - y(100), fill: "var(--good-band)" }));
-    svg.append(s("text", { x: m.l + 6, y: y(100) + 14 }, "good enough: within 90% of the top score"));
+    const bandLow = Math.max(qMin, 0.9 * top);
+    svg.append(s("rect", { x: m.l, y: y(100), width: pw, height: y(bandLow) - y(100), fill: "var(--good-band)" }));
   }
   // grid + axes
-  for (const q of [0, 25, 50, 75, 100]) {
+  const qStep = 100 - qMin > 50 ? 25 : 10;
+  for (let q = 100; q >= qMin; q -= qStep) {
     svg.append(s("line", { x1: m.l, x2: W - m.r, y1: y(q), y2: y(q), stroke: "var(--grid)" }));
     svg.append(s("text", { x: m.l - 8, y: y(q) + 4, "text-anchor": "end" }, q));
   }
-  const step = niceStep(maxT);
-  for (let t = 0; t <= maxT; t += step) {
-    svg.append(s("text", { x: x(t), y: H - m.b + 18, "text-anchor": "middle" }, `${+t.toFixed(1)}s`));
+  const ticks = log ? [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].filter((t) => t >= tMin && t <= tMax)
+                    : Array.from({ length: Math.floor(tMax / niceStep(tMax)) + 1 }, (_, i) => i * niceStep(tMax));
+  for (const t of ticks) {
+    svg.append(s("line", { x1: x(t), x2: x(t), y1: y(qMin), y2: y(qMin) + 5, stroke: "var(--text-tertiary)" }));
+    svg.append(s("text", { x: x(t), y: y(qMin) + 20, "text-anchor": "middle" }, `${+t.toFixed(1)}s`));
   }
-  svg.append(s("line", { x1: m.l, x2: W - m.r, y1: y(0), y2: y(0), stroke: "var(--text-tertiary)" }));
+  svg.append(s("line", { x1: m.l, x2: W - m.r, y1: y(qMin), y2: y(qMin), stroke: "var(--text-tertiary)" }));
   svg.append(s("text", { x: m.l + pw / 2, y: H - 6, "text-anchor": "middle" }, "total time (faster ←)"));
-  svg.append(s("text", { x: 12, y: m.t + ph / 2, transform: `rotate(-90 12 ${m.t + ph / 2})`, "text-anchor": "middle" }, "quality"));
+  svg.append(s("text", { x: 14, y: m.t + ph / 2, transform: `rotate(-90 14 ${m.t + ph / 2})`, "text-anchor": "middle" }, "quality"));
 
   // dots first, then labels placed where they hit no dot and no other label
   const pts = entries.map((e) => ({ e, cx: x(e.completion.total_s), cy: y(e.quality), best: e.completion.label === best }));
   const dots = s("g", {}), labels = s("g", {});
   const boxes = pts.map((p) => ({ x0: p.cx - 8, x1: p.cx + 8, y0: p.cy - 8, y1: p.cy + 8 }));
-  const hits = (b) => b.x0 < m.l || b.x1 > W - 2 || b.y0 < 2 || b.y1 > y(0) - 2 ||
+  const hits = (b) => b.x0 < m.l || b.x1 > W - 2 || b.y0 < 2 || b.y1 > y(qMin) - 2 ||
     boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
   for (const p of [...pts].sort((a, b) => b.best - a.best || b.e.quality - a.e.quality)) {
     const c = p.e.completion;
@@ -472,10 +493,10 @@ function drawChart(entries, best) {
     g.addEventListener("mouseleave", hideTip); g.addEventListener("blur", hideTip);
     dots.append(g);
 
-    const text = (p.best ? "★ " : "") + c.label;
-    const w = text.length * 6.8 + 4, h = 14;
+    const text = (p.best ? "★ " : "") + c.label + (c.truncated ? " (ran out of tokens)" : "");
+    const w = text.length * (p.best ? 8.4 : 7.9) + 6, h = 18;
     const spots = [];
-    for (const dy of [0, -16, 16, -32, 32, -48, 48]) {
+    for (const dy of [0, -18, 18, -36, 36, -54, 54, -72, 72]) {
       spots.push({ x0: p.cx + 10, y0: p.cy - h / 2 + dy, anchor: "start", tx: p.cx + 11 });
       spots.push({ x0: p.cx - 10 - w, y0: p.cy - h / 2 + dy, anchor: "end", tx: p.cx - 11 });
     }

@@ -92,6 +92,8 @@ async def stream_chat(
         "max_tokens": spec.max_tokens or max_tokens,
         "temperature": temperature,
     }
+    if spec.reasoning_effort is not None:
+        body["reasoning_effort"] = spec.reasoning_effort
     if provider.stream_usage_option:
         body["stream_options"] = {"include_usage": True}
     headers = {"Accept": "text/event-stream"}

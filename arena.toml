@@ -38,6 +38,9 @@ provider = "fireworks"
 model = "accounts/fireworks/models/kimi-k3p1-pro"
 price_in = 2.00
 price_out = 10.00
+# Kimi thinks at length: on the coding task it used all 16k tokens and never answered. Uncomment
+# to cap its reasoning (Fireworks lists low / high / max for Kimi K3).
+# reasoning_effort = "low"
 
 [[models]]
 label = "MiniMax M3"
