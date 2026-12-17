@@ -10,14 +10,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from arena import race as race_mod
 from arena.config import Config, ConfigError, load_config
 from arena import report as report_mod
 from arena import suite as suite_mod
-from arena.tasks import load_tasks, suite_tasks
+from arena.tasks import MAX_CUSTOM_GOAL, MAX_CUSTOM_PROMPT, CustomTask, load_tasks, suite_tasks
 
 WEB_DIR = Path(__file__).parent / "web"
 SHOWN_TEXT = 20000  # most characters of an answer sent to the page in the final results
@@ -74,6 +74,7 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     """transport: only for tests, to answer model calls with a fake server."""
     app = FastAPI(title="Speed vs Quality Arena")
     running: dict[str, asyncio.Event] = {}  # run id -> its stop signal, while a race or suite runs
+    custom: dict[str, CustomTask] = {}  # prompts typed on the page, by id; too long for a URL, so posted first
 
     @app.get("/")
     def index() -> FileResponse:
@@ -161,6 +162,20 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
+    @app.post("/api/custom")
+    def add_custom(body: dict = Body(...)) -> dict:
+        """Hold a typed prompt for the race that follows. The page posts it, then races "custom:<id>"."""
+        try:
+            task = CustomTask(str(body.get("prompt", "")), str(body.get("goal", "")))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if len(custom) > 200:  # a long session: forget the oldest
+            custom.pop(next(iter(custom)))
+        task_id = uuid.uuid4().hex[:12]
+        custom[task_id] = task
+        return {"id": f"custom:{task_id}", "title": task.title,
+                "limits": {"prompt": MAX_CUSTOM_PROMPT, "goal": MAX_CUSTOM_GOAL}}
+
     @app.get("/api/race")
     async def run_race(
         task: str,
@@ -173,14 +188,19 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
         if isinstance(setup, StreamingResponse):
             return setup
         cfg, all_tasks, specs = setup
-        if task not in all_tasks:
+        if task.startswith("custom:"):
+            if task[7:] not in custom:
+                return _failed("that prompt isn't on the server any more (it restarted?): press Start race again")
+            all_tasks = {task: custom[task[7:]]}
+            judge = True  # no rubric: without the judge there'd be no score at all
+        elif task not in all_tasks:
             return _failed(f"unknown task '{task}'")
 
         async def work(put, stop):
             return await race_mod.race(cfg, all_tasks[task], specs, use_judge=judge, transport=transport, stop=stop,
                                        on_event=lambda label, kind, payload: put(("race", (label, kind, payload))))
 
-        return _stream({"task": task, "models": [s.label for s in specs], "judge": judge}, work,
+        return _stream({"task": task, "title": all_tasks[task].title, "models": [s.label for s in specs], "judge": judge}, work,
                        lambda r: {"best": r.best, "folder": r.folder, "judge_cost_usd": r.judge_cost_usd,
                                   "stopped": r.stopped})
 

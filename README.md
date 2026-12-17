@@ -49,6 +49,10 @@ see which rubric checks passed and the full answer. **Past runs** reopens any sa
 stopped: a red "Race stopped" banner in the results and "STOPPED" in Past runs. A stopped suite keeps
 the tests that finished and leaves out the one that was running. Closing the page stops the run too.
 
+**✎ Your own prompt** (next to the tasks) races anything you type, up to 8,000 characters. There's no
+rubric for it, so the open-model judge alone scores each answer; an optional note tells the judge what
+a good answer looks like. It saves to Past runs and exports like any race.
+
 **Export report** (next to Past runs) saves the run on screen, live or past, as one HTML file: the
 cards, suite table, best-pick explanation, chart, scoreboard and score popups, with nothing to install
 and no server needed. Open it in any browser or send it. From the terminal:

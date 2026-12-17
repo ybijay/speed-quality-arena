@@ -29,9 +29,15 @@ class Task:
     loaded: LoadedTest
     suite: str = "arena"  # "arena" for tasks.toml entries, "genbench" for GenBench's built-in tests
 
+    has_rubric = True  # GenBench tests come with a checklist; a custom prompt doesn't
+
     @property
     def test(self) -> BenchTest:
         return self.loaded.test
+
+    @property
+    def goal(self) -> str:
+        return self.test.goal
 
     @property
     def pack_dir(self) -> Path:
@@ -91,6 +97,46 @@ def load_tasks(tasks_file: Path | None = None) -> dict[str, Task]:
         for test in pack.pack.tests:
             tasks.setdefault(test.id, Task(test.id, test.name, LoadedTest(test, pack), suite="genbench"))
     return tasks
+
+
+MAX_CUSTOM_PROMPT = 8000  # characters; a few pages, plenty for a live demo and quick for every model
+MAX_CUSTOM_GOAL = 600
+DEFAULT_CUSTOM_GOAL = ("Answers the request correctly and completely, follows every instruction in it, "
+                       "and is clear and well organized.")
+
+
+@dataclass
+class CustomTask:
+    """A prompt someone typed on the page. There's no rubric for it, so only the judge scores it."""
+
+    prompt: str
+    goal: str = ""
+    key: str = "custom"
+    suite: str = "custom"
+    has_rubric = False
+    judged = True
+
+    def __post_init__(self) -> None:
+        self.prompt = self.prompt.strip()
+        self.goal = self.goal.strip() or DEFAULT_CUSTOM_GOAL
+        if not self.prompt:
+            raise ValueError("the prompt is empty")
+        if len(self.prompt) > MAX_CUSTOM_PROMPT:
+            raise ValueError(f"the prompt is {len(self.prompt):,} characters; the limit is {MAX_CUSTOM_PROMPT:,}")
+        if len(self.goal) > MAX_CUSTOM_GOAL:
+            raise ValueError(f"the note for the judge is {len(self.goal):,} characters; the limit is {MAX_CUSTOM_GOAL}")
+
+    @property
+    def title(self) -> str:
+        first = " ".join(self.prompt.split())
+        return "Your prompt: " + (first if len(first) <= 60 else first[:57].rstrip() + "…")
+
+    def messages(self) -> list[dict]:
+        return [{"role": "user", "content": self.prompt}]
+
+    @property
+    def prompt_tokens(self) -> int:
+        return len(self.prompt) // 4 + 16
 
 
 def suite_tasks(tasks: dict[str, Task], suite: str) -> list[Task]:
