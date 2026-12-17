@@ -73,8 +73,10 @@
   .lane { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
           display: flex; flex-direction: column; gap: 8px; min-height: 250px; position: relative; }
   .lane.finished { border-color: var(--accent); }
-  .lane.is-best { border-color: var(--best); box-shadow: 0 0 0 1px var(--best); }
   .lane.failed { border-color: var(--critical); }
+  /* After the race: green for #1, red for last. */
+  .lane.winner { border-color: var(--good); box-shadow: 0 0 0 2px var(--good); }
+  .lane.loser { border-color: var(--critical); box-shadow: 0 0 0 2px var(--critical); }
   .lane-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
   .lane-name { font-weight: 600; }
   .lane-served { color: var(--text-secondary); font-size: 12px; }
@@ -537,8 +539,10 @@ function finish(best, entries) {
   clearInterval(ticker);
   if (state.source) { state.source.close(); state.source = null; }
   rankLanes();
+  const ranked = Object.values(state.entries).sort(byRank).map((e) => e.completion.label);
   for (const [label, L] of Object.entries(state.lanes)) {
-    L.lane.classList.toggle("is-best", label === best);
+    L.lane.classList.toggle("winner", ranked.length > 1 && label === ranked[0]);
+    L.lane.classList.toggle("loser", ranked.length > 1 && label === ranked[ranked.length - 1]);
     if (label === best) L.place.textContent += " · ★ best pick";
   }
   showResults(best, entries);
