@@ -69,6 +69,12 @@
   .error-box { color: var(--critical); font-size: 14px; }
   button.stop { background: none; color: var(--critical); border: 2px solid var(--critical); border-radius: 10px;
                 padding: 8px 18px; font-weight: 600; cursor: pointer; }
+  button.export { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
+                  font: inherit; font-size: 13px; cursor: pointer; color: var(--text-primary); }
+  button.export:disabled { opacity: 0.4; cursor: default; }
+  body.report .controls { display: none; }
+  .report-head { display: none; color: var(--text-secondary); font-size: 14px; margin: -6px 0 16px; }
+  body.report .report-head { display: block; }
   button.stop:disabled { opacity: 0.35; cursor: default; }
   .stopped-banner { border: 2px solid var(--critical); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px;
                     color: var(--critical); font-weight: 600; }
@@ -168,6 +174,7 @@
     <p>Leaderboards say which model is smartest. This shows which open model is good enough for <em>your</em> task, and how fast and cheap it is.</p>
   </header>
 
+  <div class="report-head" id="report-head"></div>
   <section class="panel controls" aria-label="Race setup">
     <div class="row"><span class="label">Task</span><div class="row" id="tasks" role="group"></div></div>
     <div class="row"><span class="label">Models</span><div class="row" id="models"></div></div>
@@ -178,6 +185,7 @@
       <label class="chip"><input type="checkbox" id="judge" checked> Judge with an open model</label>
       <span style="flex:1"></span>
       <label class="muted" style="font-size:13px">Past runs <select id="runs"><option value="">Choose…</option></select></label>
+      <button class="export" id="export" disabled title="Save the run on screen as one HTML file you can open anywhere or send">Export report</button>
     </div>
     <details class="prompt"><summary>Prompt every model gets</summary><pre id="prompt"></pre></details>
     <div class="error-box" id="error" role="alert"></div>
@@ -246,6 +254,14 @@ async function getJSON(url) {
 }
 
 async function init() {
+  if (window.ARENA_REPORT) {  // an exported report: the run is inside this file; there's no server to ask
+    const r = window.ARENA_REPORT;
+    document.body.classList.add("report");
+    $("#report-head").textContent = `Saved ${r.kind === "suite" ? "suite" : "race"} from ${(r.started_at || "").replace("T", " ")}, `
+      + `exported ${(r.exported_at || "").replace("T", " ")}. Hover or tap the scores for how they were worked out.`;
+    renderSaved(r);
+    return;
+  }
   try {
     [state.tasks, state.models] = await Promise.all([getJSON("/api/tasks"), getJSON("/api/models")]);
   } catch (e) { $("#error").textContent = e.message; return; }
@@ -508,7 +524,11 @@ function startRace() {
 
   const params = new URLSearchParams({ task: state.task, judge: $("#judge").checked });
   for (const label of chosen) params.append("models", label);  // labels may contain commas
-  openStream(`/api/race?${params}`, (result) => finish(result.best, Object.values(state.entries), result.stopped), "Race");
+  setExportable(null);
+  openStream(`/api/race?${params}`, (result) => {
+    finish(result.best, Object.values(state.entries), result.stopped);
+    setExportable(folderId(result.folder));
+  }, "Race");
 }
 
 // ------------------------------------------------------------------ suites
@@ -524,6 +544,7 @@ function startSuite(suite, chosen) {
     $("#go").disabled = false; clearInterval(ticker);
     $("#race-title").hidden = true; $("#lanes").replaceChildren(); state.lanes = {};
     showSuite(result);
+    setExportable(folderId(result.folder));
   }, "Suite");
   on("begin", ({ tests, models }) => {
     $("#suite").hidden = false;
@@ -974,25 +995,52 @@ function hideTip() { $("#tip").style.display = "none"; }
 
 // ------------------------------------------------------------------ past runs
 
+// Show a saved run: a suite's table and totals, or a race's cards and results, as they looked live.
+function renderSaved(data) {
+  if (state.source) { state.source.close(); state.source = null; }
+  $("#lanes").replaceChildren(); state.lanes = {};
+  if (data.kind === "suite") {
+    $("#race-title").hidden = true;
+    showSuite(data);
+    return;
+  }
+  $("#suite").hidden = true;
+  const entries = data.entries || [];
+  resetLanes(entries.map((e) => e.completion.label),
+             `Race: ${data.title} (${(data.started_at || "").replace("T", " ")})` + (data.stopped ? " · stopped" : ""));
+  // Replay each card's finish, in the order they finished, through the live race's own handlers.
+  const handlers = {};
+  attachRaceHandlers(null, (name, fn) => { handlers[name] = fn; });
+  const order = [...entries].sort((a, b) => (a.completion.error ? 1 : 0) - (b.completion.error ? 1 : 0)
+                                            || (a.completion.total_s || 0) - (b.completion.total_s || 0));
+  for (const e of order) {
+    const c = e.completion, L = state.lanes[c.label];
+    L.start = 0;
+    if (c.answer) appendText(L, "answer", c.answer.slice(-2400));
+    if (c.load_s !== null && c.load_s !== undefined) L.served.textContent = `model load ${fmt(c.load_s, 1, "s")}, not counted in the race`;
+    handlers.done({ label: c.label, completion: { ...c, answer_chars: (c.answer || "").trim().length } });
+    handlers.graded({ label: c.label, entry: e });
+  }
+  state.entries = Object.fromEntries(entries.map((e) => [e.completion.label, e]));
+  finish(data.best, entries, !!data.stopped);
+}
+
+function setExportable(runId) {
+  state.runId_saved = runId || null;
+  $("#export").disabled = !runId;
+}
+const folderId = (folder) => (folder || "").split(/[\\/]/).filter(Boolean).pop() || null;
+
+$("#export").onclick = () => {
+  if (state.runId_saved) location.href = `/api/runs/${encodeURIComponent(state.runId_saved)}/report.html`;
+};
+
 $("#runs").onchange = async (ev) => {
   if (!ev.target.value) return;
   try {
     const data = await getJSON(`/api/runs/${encodeURIComponent(ev.target.value)}`);
-    if (state.source) { state.source.close(); state.source = null; }
-    $("#lanes").replaceChildren(); state.lanes = {};
-    if (data.kind === "suite") {
-      $("#race-title").hidden = true;
-      showSuite(data);
-      return;
-    }
-    $("#suite").hidden = true;
-    $("#race-title").hidden = false;
-    $("#race-title").textContent = `Saved run: ${data.title} (${data.started_at.replace("T", " ")})`
-                                   + (data.stopped ? " · stopped" : "");
-    state.timeLabel = null;
-    showResults(data.best, data.entries, data.stopped ? raceStopNote(data.entries) : null);
-    $("#board-time").textContent = "Total";
-    $("#board-note").textContent = RACE_NOTE;
+    renderSaved(data);
+    setExportable(ev.target.value);
   } catch (e) { $("#error").textContent = e.message; }
 };
 

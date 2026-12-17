@@ -80,3 +80,27 @@ def test_bad_requests_come_back_as_failed_events(client):
         (kind, data), = events(r.text)
         assert kind == "failed" and data["error"]
     assert client.get("/api/runs/..").status_code == 404
+
+
+def test_report_is_one_self_contained_page(client):
+    client.get("/api/race", params={"task": "summarizing", "models": ["GLM 5.3 Flash", "MiniMax M3"]})
+    run_id = client.get("/api/runs").json()[0]["id"]
+    r = client.get(f"/api/runs/{run_id}/report.html")
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    page = r.text
+    assert "window.ARENA_REPORT = " in page and '"run_id": "' + run_id in page
+    assert 'href="http' not in page and 'src="http' not in page  # nothing fetched from elsewhere
+    assert client.get("/api/runs/nope/report.html").status_code == 404
+
+
+def test_report_escapes_a_closing_script_tag_in_an_answer(tmp_path, monkeypatch):
+    import arena.report as report_mod
+    monkeypatch.setattr(race_mod, "RUNS_DIR", tmp_path)
+    folder = tmp_path / "2026-12-17_000000_x"
+    folder.mkdir()
+    (folder / "results.json").write_text(json.dumps({
+        "task": "x", "title": "X", "started_at": "2026-12-17T00:00:00", "best": None, "entries": [
+            {"completion": {"label": "A", "answer": "</script><script>alert(1)</script>", "reasoning": "long"}}]}))
+    page = report_mod.build_report(folder.name)
+    data_part = page.split("window.ARENA_REPORT = ", 1)[1].split(";</script>", 1)[0]
+    assert "</script>" not in data_part and "long" not in data_part

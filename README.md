@@ -49,6 +49,11 @@ see which rubric checks passed and the full answer. **Past runs** reopens any sa
 stopped: a red "Race stopped" banner in the results and "STOPPED" in Past runs. A stopped suite keeps
 the tests that finished and leaves out the one that was running. Closing the page stops the run too.
 
+**Export report** (next to Past runs) saves the run on screen, live or past, as one HTML file: the
+cards, suite table, best-pick explanation, chart, scoreboard and score popups, with nothing to install
+and no server needed. Open it in any browser or send it. From the terminal:
+`uv run arena report` (latest run) or `uv run arena report <run folder name> -o report.html`.
+
 To try the page without any API keys, `uv run python tests/slow_fake.py` serves it on port 8001
 against simulated models. Nothing it shows is a real measurement.
 

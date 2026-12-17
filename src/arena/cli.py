@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import time
 
+from pathlib import Path
+
 import typer
 from rich.console import Console
 from rich.live import Live
@@ -225,6 +227,29 @@ def run_suite_cmd(
     if result.best:
         console.print(f"Best pick for this suite: [bold green]{result.best}[/]")
     console.print(f"Judge cost: ${result.judge_cost_usd:.3f}. Saved to {result.folder}")
+
+
+@app.command("report")
+def report(
+    run_id: str = typer.Argument(None, help="A folder name under runs/ (see Past runs); default: the latest run"),
+    out: Path = typer.Option(None, "--out", "-o", help="Where to write it; default: report.html in the run's folder"),
+) -> None:
+    """Save a race or suite as one self-contained HTML file you can open anywhere or send."""
+    from arena import report as report_mod
+    from arena.race import RUNS_DIR
+
+    run_id = run_id or report_mod.latest_run_id()
+    if not run_id:
+        console.print("[red]No saved runs yet.[/]")
+        raise typer.Exit(1)
+    try:
+        page = report_mod.build_report(run_id)
+    except report_mod.RunNotFound:
+        console.print(f"[red]No run named {run_id!r} in {RUNS_DIR}.[/]")
+        raise typer.Exit(1) from None
+    out = out or RUNS_DIR / run_id / "report.html"
+    out.write_text(page, encoding="utf-8")
+    console.print(f"Report saved: [bold]{out}[/] ({len(page) // 1024} KB). Open it in any browser.")
 
 
 @app.command("web")
