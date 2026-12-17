@@ -64,6 +64,16 @@
   select { font: inherit; font-size: 14px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border);
            background: var(--surface-1); color: var(--text-primary); }
   details.prompt { color: var(--text-secondary); font-size: 13px; }
+  .custom { display: none; flex-direction: column; gap: 6px; }
+  .custom.on { display: flex; }
+  .custom textarea, .custom input { font: 14px/1.45 var(--sans, inherit); padding: 8px 10px; border: 1px solid var(--border);
+                                    border-radius: 8px; background: var(--surface-1); color: var(--text-primary); width: 100%; box-sizing: border-box; }
+  .custom textarea { min-height: 110px; resize: vertical; }
+  .custom .hint { font-size: 12px; color: var(--text-tertiary); display: flex; justify-content: space-between; gap: 12px; }
+  .custom .hint .over { color: var(--critical); }
+  .asked { margin: -4px 0 12px; }
+  .asked pre { white-space: pre-wrap; max-height: 220px; overflow: auto; background: var(--surface-2);
+               padding: 10px; border-radius: 8px; font-size: 13px; }
   details.prompt pre { white-space: pre-wrap; max-height: 260px; overflow: auto; background: var(--surface-2);
                        padding: 10px; border-radius: 8px; font: 12px/1.45 var(--mono); color: var(--text-primary); }
   .error-box { color: var(--critical); font-size: 14px; }
@@ -177,6 +187,11 @@
   <div class="report-head" id="report-head"></div>
   <section class="panel controls" aria-label="Race setup">
     <div class="row"><span class="label">Task</span><div class="row" id="tasks" role="group"></div></div>
+    <div class="custom" id="custom">
+      <textarea id="custom-prompt" placeholder="Type or paste any task. Every model you picked gets exactly this, and the race starts when you press Start race." aria-label="Your prompt"></textarea>
+      <div class="hint"><span>No rubric exists for your own prompt, so the open-model judge alone scores the answers (0–10, shown as 0–100).</span><span id="custom-count"></span></div>
+      <input id="custom-goal" placeholder="Optional: what a good answer looks like, for the judge (e.g. 'under 100 words, names the root cause')" aria-label="What a good answer looks like">
+    </div>
     <div class="row"><span class="label">Models</span><div class="row" id="models"></div></div>
     <div class="row">
       <span class="label"></span>
@@ -202,6 +217,7 @@
   </section>
 
   <h2 id="race-title" hidden>Race</h2>
+  <details class="asked prompt" id="asked" hidden><summary>The prompt</summary><pre id="asked-text"></pre></details>
   <section class="lanes" id="lanes" aria-live="polite"></section>
 
   <section id="results" hidden>
@@ -283,6 +299,16 @@ async function init() {
     all.onclick = () => pickTask("suite:genbench");
     tasksBox.append(select, all);
   }
+  const mine = el("button", { class: "seg", "aria-pressed": "false", text: "✎ Your own prompt" });
+  mine.dataset.key = "custom";
+  mine.onclick = () => pickTask("custom");
+  tasksBox.append(mine);
+  const count = () => {
+    const n = $("#custom-prompt").value.trim().length;
+    $("#custom-count").replaceChildren(el("span", { class: n > CUSTOM_LIMIT ? "over" : "", text: `${n.toLocaleString()} / ${CUSTOM_LIMIT.toLocaleString()} characters` }));
+  };
+  $("#custom-prompt").addEventListener("input", count);
+  count();
   pickTask(state.tasks[0]?.key);
   const modelsBox = $("#models");
   for (const m of state.models) {
@@ -297,8 +323,15 @@ async function init() {
   await loadRuns();
 }
 
+const CUSTOM_LIMIT = 8000;  // same as MAX_CUSTOM_PROMPT on the server
+
 function pickTask(key) {
   state.task = key;
+  const own = key === "custom";
+  $("#custom").classList.toggle("on", own);
+  document.querySelector("details.prompt:not(.asked)").hidden = own;
+  $("#judge").disabled = own;  // a typed prompt has no rubric: the judge is the only score
+  if (own) { $("#judge").checked = true; $("#custom-prompt").focus(); }
   const suite = key.startsWith("suite:");
   for (const b of document.querySelectorAll("#tasks .seg")) b.setAttribute("aria-pressed", String(b.dataset.key === key));
   const gb = $("#gb-pick");
@@ -314,7 +347,8 @@ async function loadRuns() {
   select.length = 1;
   try {
     for (const r of await getJSON("/api/runs")) {
-      const what = r.kind === "suite" ? `${r.task} suite, ${r.tests}${r.stopped && r.planned ? ` of ${r.planned}` : ""} tests` : r.task;
+      const what = r.kind === "suite" ? `${r.task} suite, ${r.tests}${r.stopped && r.planned ? ` of ${r.planned}` : ""} tests`
+                 : r.task === "custom" ? r.title : r.task;
       select.append(el("option", { value: r.id, text: `${r.started_at.replace("T", " ")} · ${what} · ${r.models} models`
                                                        + (r.stopped ? " · STOPPED" : "") }));
     }
@@ -418,6 +452,10 @@ function attachRaceHandlers(src, on) {
     L.done = true;
     L.clock.textContent = fmt(c.total_s, 1, "s");
     if (c.served_model && short(c.served_model) !== short(c.model)) L.served.textContent = `→ ${short(c.served_model)}`;
+    if (c.retried && !c.error) {
+      L.served.textContent = (c.served_model && short(c.served_model) !== short(c.model) ? `→ ${short(c.served_model)} · ` : "")
+                             + `retried once (first try: ${c.retried.slice(0, 50)})`;
+    }
     if (c.error) {
       L.lane.classList.add("failed"); L.status.textContent = c.error === STOPPED ? "stopped" : "failed";
       L.score.textContent = c.error;
@@ -449,12 +487,14 @@ function attachRaceHandlers(src, on) {
       rankLanes();
       return;
     }
+    const noRubric = entry.auto_score === null || entry.auto_score === undefined;  // your own prompt
     const judged = entry.judge_score !== null ? [" · ", popNum(`judge ${fmt(entry.judge_score, 1)}/10`, () => explainJudge(entry))]
                  : entry.judge_retry_pending ? [" · judge failed, retrying after the others"]
-                 : entry.judge_reason ? [" · judge failed, rubric only"] : [];
+                 : entry.judge_reason ? [noRubric ? " · judge failed, no score" : " · judge failed, rubric only"] : [];
     const q = popNum("", () => explainQuality(entry));
     q.append("Quality ", el("b", { text: fmt(entry.quality, 0) }));
-    L.score.replaceChildren(q, " · ", popNum(`rubric ${fmt(entry.auto_score, 0)}`, () => explainRubric(entry)), ...judged);
+    const rubric = noRubric ? [" · judge only"] : [" · ", popNum(`rubric ${fmt(entry.auto_score, 0)}`, () => explainRubric(entry))];
+    L.score.replaceChildren(q, ...rubric, ...judged);
     if (entry.judge_reason) {
       const why = entry.judge_score !== null ? `Judge: ${entry.judge_reason}` : `Judge failed: ${entry.judge_reason}`;
       L.lane.append(el("div", { class: "judge-why", text: why }));
@@ -516,13 +556,47 @@ function startRace() {
   if (!state.task) return;
   if (!chosen.length) { $("#error").textContent = "Pick at least one model that is ready."; return; }
   if (state.task.startsWith("suite:")) return startSuite(state.task.slice(6), chosen);
+  if (state.task === "custom") return startCustom(chosen);
+  beginRace(state.task, chosen, `Race: ${state.tasks.find((t) => t.key === state.task).title}`);
+}
+
+async function startCustom(chosen) {
+  const prompt = $("#custom-prompt").value.trim(), goal = $("#custom-goal").value.trim();
+  if (!prompt) { $("#error").textContent = "Type a prompt first: the box is empty."; $("#custom-prompt").focus(); return; }
+  if (prompt.length > CUSTOM_LIMIT) {
+    $("#error").textContent = `That prompt is ${prompt.length.toLocaleString()} characters; please keep it under ${CUSTOM_LIMIT.toLocaleString()}.`;
+    return;
+  }
+  $("#go").disabled = true;
+  let held;
+  try {
+    const r = await fetch("/api/custom", { method: "POST", headers: { "Content-Type": "application/json" },
+                                           body: JSON.stringify({ prompt, goal }) });
+    held = await r.json();
+    if (!r.ok) throw new Error(held.detail || `HTTP ${r.status}`);
+  } catch (e) {
+    $("#go").disabled = false;
+    $("#error").textContent = `Couldn't start: ${e.message}`;
+    return;
+  }
+  showAsked(prompt, goal);
+  beginRace(held.id, chosen, `Race: ${held.title}`, true);
+}
+
+function showAsked(prompt, goal) {
+  $("#asked").hidden = !prompt;
+  $("#asked-text").textContent = prompt ? prompt + (goal ? `\n\nNote for the judge: ${goal}` : "") : "";
+}
+
+function beginRace(task, chosen, title, keepAsked = false) {
+  if (!keepAsked) showAsked("");
   $("#results").hidden = true;
   $("#suite").hidden = true;
-  resetLanes(chosen, `Race: ${state.tasks.find((t) => t.key === state.task).title}`);
+  resetLanes(chosen, title);
   $("#go").disabled = true;
   clearInterval(ticker); ticker = setInterval(tick, 100);
 
-  const params = new URLSearchParams({ task: state.task, judge: $("#judge").checked });
+  const params = new URLSearchParams({ task, judge: $("#judge").checked });
   for (const label of chosen) params.append("models", label);  // labels may contain commas
   setExportable(null);
   openStream(`/api/race?${params}`, (result) => {
@@ -725,6 +799,13 @@ function explainRubric(e) {
 
 function explainQuality(e) {
   const out = [el("h4", { text: `Quality ${n1(e.quality)}` })];
+  if (e.auto_score === null || e.auto_score === undefined) {  // your own prompt: no rubric
+    out.push(el("p", { text: e.judge_score !== null && e.judge_score !== undefined
+      ? `Your own prompt has no rubric, so quality is the judge's score alone: ${n1(e.judge_score)}/10 → ${n1(e.judge_score * 10)}.`
+      : `Your own prompt has no rubric, and the judge gave no score (${e.judge_reason || "no answer"}), so there's no quality score.` }));
+    out.push(el("p", { text: "Cards rank by quality, then time." }));
+    return out;
+  }
   if (e.judge_score !== null && e.judge_score !== undefined) {
     out.push(el("p", { text: "Half the rubric (automatic checks), half the open-model judge (0–10, scaled to 100)." }),
              el("div", { class: "math", text: `rubric ${n1(e.auto_score)} × 50% = ${n1(e.auto_score / 2)}\n`
@@ -1001,10 +1082,12 @@ function renderSaved(data) {
   $("#lanes").replaceChildren(); state.lanes = {};
   if (data.kind === "suite") {
     $("#race-title").hidden = true;
+    showAsked("");
     showSuite(data);
     return;
   }
   $("#suite").hidden = true;
+  showAsked(data.prompt || "", data.goal && !data.goal.startsWith("Answers the request correctly") ? data.goal : "");
   const entries = data.entries || [];
   resetLanes(entries.map((e) => e.completion.label),
              `Race: ${data.title} (${(data.started_at || "").replace("T", " ")})` + (data.stopped ? " · stopped" : ""));

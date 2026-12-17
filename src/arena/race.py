@@ -55,6 +55,8 @@ class RaceResult:
     judge_cost_usd: float = 0.0
     folder: str | None = None
     stopped: bool = False  # someone stopped the race before every model finished
+    prompt: str = ""  # a custom prompt, kept so the saved run and its report show what was asked
+    goal: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -214,10 +216,11 @@ async def race(
             await _emit(on_event, spec.label, "done", completion)
             entry = Entry(completion)
             if not completion.error:
-                grade = auto_grade(task, completion.answer, folder / _slug(spec.label), completion.reasoning)
-                entry.auto_score, entry.checks = grade.score, grade.checks
-                entry.rubric_accuracy, entry.rubric_quality = grade.accuracy, grade.quality
-                entry.rubric_mode = task.test.rubric.category_score
+                if task.has_rubric:  # a custom prompt has no checklist: the judge alone scores it
+                    grade = auto_grade(task, completion.answer, folder / _slug(spec.label), completion.reasoning)
+                    entry.auto_score, entry.checks = grade.score, grade.checks
+                    entry.rubric_accuracy, entry.rubric_quality = grade.accuracy, grade.quality
+                    entry.rubric_mode = task.test.rubric.category_score
                 # No answer (say, it ran out of tokens while still thinking) means nothing to judge; the
                 # card says why instead of showing a judge's 0 for an "empty answer".
                 if use_judge and task.judged and completion.answer.strip():
@@ -280,7 +283,8 @@ async def race(
 
     judge_cost = round(sum(e.judge_cost_usd for e in entries), 6)
     result = RaceResult(task.key, task.title, started.isoformat(timespec="seconds"), list(entries),
-                        pick_best(list(entries)), judge_cost, stopped=bool(stop and stop.is_set()))
+                        pick_best(list(entries)), judge_cost, stopped=bool(stop and stop.is_set()),
+                        prompt=task.prompt if not task.has_rubric else "", goal=task.goal if not task.has_rubric else "")
     if save:
         folder.mkdir(parents=True, exist_ok=True)
         result.folder = str(folder)

@@ -67,7 +67,7 @@ async def judge(client: httpx.AsyncClient, cfg: Config, task: Task, answer: str)
     if not answer.strip():
         return Verdict(0.0, "empty answer")
     prompt = JUDGE_PROMPT.format(
-        prompt=task.prompt[:MAX_PROMPT_CHARS], goal=task.test.goal, answer=answer[:MAX_ANSWER_CHARS]
+        prompt=task.prompt[:MAX_PROMPT_CHARS], goal=task.goal, answer=answer[:MAX_ANSWER_CHARS]
     )
     # One try, with one deadline for the whole verdict. httpx's timeout only fires when the stream goes
     # quiet, so a judge that keeps thinking (say, about a long answer) could otherwise run for many
