@@ -100,4 +100,5 @@ price_out = 4.40
 max_tokens = 32768   # reasoning models think before answering; too low and they stop mid-thought
 temperature = 0.0    # least randomness, so races repeat as closely as the models allow
 timeout_s = 600
+judge_timeout_s = 150  # a judge still thinking after this gives up: "judge failed", rubric score kept
 warmup = true        # get local models ready before the race; load time is shown separately

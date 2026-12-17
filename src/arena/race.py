@@ -144,6 +144,7 @@ async def race(
             await _until_done_or_stopped(
                 [asyncio.create_task(warm(s)) for s in models if needs_warmup(cfg.provider_for(s))], stop)
         starts: dict[str, float] = {}
+        rubric_only: dict[str, Entry] = {}  # finished and rubric-graded, while the judge is still out
 
         async def run_one(spec: ModelSpec) -> Entry:
             if spec.label in not_ready:  # a server that isn't up would only time out; say why instead
@@ -184,6 +185,9 @@ async def race(
                 grade = auto_grade(task, completion.answer, folder / _slug(spec.label), completion.reasoning)
                 entry.auto_score, entry.checks = grade.score, grade.checks
                 if use_judge and task.judged:
+                    rubric_only[spec.label] = Entry(completion, entry.auto_score, checks=entry.checks,
+                                                    quality=entry.auto_score, judge_reason="judge stopped")
+                    await _emit(on_event, spec.label, "judging", cfg.run.judge_timeout_s)
                     verdict = await judge(client, cfg, task, completion.answer)
                     entry.judge_score, entry.judge_reason = verdict.score, verdict.reason
                     entry.judge_cost_usd = verdict.cost_usd
@@ -198,6 +202,11 @@ async def race(
             job = jobs[i] if jobs else None
             if job is not None and not job.cancelled():
                 entries.append(job.result())
+                continue
+            if spec.label in rubric_only:  # it finished; Stop only cut off its judge, so keep the rubric score
+                entry = rubric_only[spec.label]
+                await _emit(on_event, spec.label, "graded", entry)
+                entries.append(entry)
                 continue
             started_at = starts.get(spec.label)
             completion = Completion(spec.label, spec.model, spec.provider, error=STOPPED)
