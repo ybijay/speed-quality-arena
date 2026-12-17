@@ -228,7 +228,7 @@ def test_local_models_warm_up_before_the_race(tmp_path, monkeypatch):
 
     providers = {
         "fw": Provider("fw", "https://fake.test/v1", api_key="k"),
-        "ollama": Provider("ollama", "http://blueboy.test:11434/v1", stream_usage_option=True, warmup=True),
+        "ollama": Provider("ollama", "http://blueboy.test:11434/v1", stream_usage_option=True, warmup="ollama"),
     }
     models = [ModelSpec("Hosted", "fw", "hosted"), ModelSpec("Local", "ollama", "qwen")]
     cfg = Config(providers, models, None, RunSettings(max_tokens=64, temperature=0, timeout_s=5))

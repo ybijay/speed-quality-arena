@@ -80,14 +80,18 @@ def total_up(labels: list[str], tests: list[dict]) -> tuple[list[str], list[Mode
     def answered(entry: dict) -> bool:
         return not entry["error"] and entry["quality"] is not None
 
+    # A model that answered nothing (say, a local server that wasn't up) would empty the common set
+    # for everyone, so it's left out of it; its row shows 0 tests answered.
+    live = [label for label in labels
+            if any(answered(e) for t in tests for e in t["entries"] if e["label"] == label)]
     common = [t["key"] for t in tests
-              if all(answered(e) for e in t["entries"] if e["label"] in labels)
-              and {e["label"] for e in t["entries"]} >= set(labels)]
+              if all(answered(e) for e in t["entries"] if e["label"] in live)
+              and {e["label"] for e in t["entries"]} >= set(live)]
     totals = []
     for label in labels:
         mine = [(t["key"], next(e for e in t["entries"] if e["label"] == label))
                 for t in tests if any(e["label"] == label for e in t["entries"])]
-        scored = [e for key, e in mine if key in common]
+        scored = [e for key, e in mine if key in common and answered(e)]
         tot = ModelTotals(label)
         tot.tests_answered = sum(answered(e) for _, e in mine)
         tot.tests_scored = len(scored)

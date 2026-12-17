@@ -103,11 +103,14 @@ async def race(
     async with httpx.AsyncClient(limits=limits, timeout=cfg.run.timeout_s, transport=transport) as client:
 
         loads: dict[str, float | None] = {}
+        not_ready: dict[str, str] = {}
 
         async def warm(spec: ModelSpec) -> None:
             await _emit(on_event, spec.label, "warmup", None)
             result = await warm_up(client, cfg.provider_for(spec), spec, cfg.run.timeout_s)
             loads[spec.label] = result.load_s
+            if result.error and cfg.provider_for(spec).warmup == "health":
+                not_ready[spec.label] = result.error
             await _emit(on_event, spec.label, "warmed", {"load_s": result.load_s, "error": result.error})
 
         # Local models load first, all together, so every racer starts the race at the same moment.
@@ -115,6 +118,13 @@ async def race(
             await asyncio.gather(*(warm(s) for s in models if needs_warmup(cfg.provider_for(s))))
 
         async def run_one(spec: ModelSpec) -> Entry:
+            if spec.label in not_ready:  # a server that isn't up would only time out; say why instead
+                completion = Completion(spec.label, spec.model, spec.provider,
+                                        error=f"not ready: {not_ready[spec.label]}")
+                await _emit(on_event, spec.label, "done", completion)
+                entry = Entry(completion)
+                await _emit(on_event, spec.label, "graded", entry)
+                return entry
             if spec.context_window and task.prompt_tokens > spec.context_window:
                 completion = Completion(spec.label, spec.model, spec.provider, skipped=True,
                                         error=f"skipped: needs a ~{task.prompt_tokens // 1000}k-token context window, "

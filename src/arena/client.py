@@ -12,7 +12,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import httpx
 
@@ -96,6 +96,7 @@ async def stream_chat(
     }
     if spec.reasoning_effort is not None:
         body["reasoning_effort"] = spec.reasoning_effort
+    body.update(spec.extra_body)
     if provider.stream_usage_option:
         body["stream_options"] = {"include_usage": True}
     headers = {"Accept": "text/event-stream"}
@@ -114,6 +115,12 @@ async def stream_chat(
         ) as response:
             if response.status_code >= 400:
                 detail = (await response.aread()).decode("utf-8", "replace")[:300]
+                if response.status_code in (400, 422) and "stream_options" in body:
+                    # Not every OpenAI-compatible server accepts stream_options; ask once more without it
+                    # (token counts are then estimated from the text).
+                    return await stream_chat(client, replace(provider, stream_usage_option=False), spec, messages,
+                                             max_tokens=max_tokens, temperature=temperature,
+                                             timeout_s=timeout_s, on_event=on_event)
                 out.error = f"HTTP {response.status_code}: {detail}"
                 return out
             async for line in response.aiter_lines():

@@ -18,6 +18,14 @@ stream_usage_option = true   # auto doesn't report token usage unless asked; wit
 base_url_env = "OLLAMA_BASE_URL"            # e.g. http://192.168.6.96:11434/v1
 base_url = "http://192.168.6.96:11434/v1"   # used when the env var isn't set
 
+# Strata on Blueboy (Pascal build), serving Qwen4. It listens on Blueboy's loopback only, so from
+# Hanuman it's reached through an SSH tunnel to the same port (see README, "Local model").
+[providers.strata]
+base_url_env = "STRATA_BASE_URL"
+base_url = "http://127.0.0.1:18100/v1"
+stream_usage_option = true   # ask for token usage; dropped automatically if the server refuses it
+warmup = "health"            # wait for /health to say "loaded": true; not ready = racer marked failed
+
 [[models]]
 label = "GLM 5.3 Flash"
 provider = "fireworks"
@@ -67,10 +75,19 @@ price_out = 0.0
 served_prices = { "glm-5p3" = [1.40, 4.40], "glm-5p3-flash" = [0.15, 0.50], "deepseek-v4p1-flash" = [0.15, 0.60] }
 
 [[models]]
-label = "Qwen3.6 35B-A3B (Blueboy, local)"
+label = "Qwen4 35B-A3B (Blueboy, Strata)"
+provider = "strata"
+model = "qwen4-35b-a3b-q4_k_m"
+context_window = 65536   # Strata serves it at 64K, so it runs the 48K GenBench log too
+# Qwen4 thinks before answering by default. To race it with thinking off, uncomment:
+# extra_body = { chat_template_kwargs = { enable_thinking = false } }
+
+# The previous local racer. Strata unloads Ollama's models while it runs, so race one or the other.
+[[models]]
+label = "Qwen3.6 35B-A3B (Blueboy, Ollama)"
 provider = "ollama"
 model = "qwen3.6:35b-a3b-coding-mtp-q4_K_M"
-enabled = false   # turn on when running from the LAN
+enabled = false
 context_window = 32768   # Blueboy serves it at 32K; longer GenBench logs are skipped for it
 
 [judge]
@@ -83,4 +100,4 @@ price_out = 4.40
 max_tokens = 32768   # reasoning models think before answering; too low and they stop mid-thought
 temperature = 0.0    # least randomness, so races repeat as closely as the models allow
 timeout_s = 600
-warmup = true        # load local (Ollama) models before the race; load time is shown separately
+warmup = true        # get local models ready before the race; load time is shown separately
