@@ -263,3 +263,9 @@ def test_judge_retries_once_then_reports_why(monkeypatch):
     replies = iter(["nope", "still nope"])
     verdict = asyncio.run(go())
     assert verdict.score is None and "no score" in verdict.reason
+
+
+def test_parse_verdict_survives_braces_in_the_reason():
+    reply = 'Looking at `{"a": 1}`...\n{"score": 9, "reason": "uses st.session_state[\'x\'] and an f-string {x} correctly"}'
+    assert parse_verdict(reply) == (9.0, "uses st.session_state['x'] and an f-string {x} correctly")
+    assert parse_verdict('```json\n{\n  "score": 7,\n  "reason": "ok"\n}\n```')[0] == 7.0

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 
 import httpx
@@ -45,13 +44,19 @@ class Verdict:
 
 
 def parse_verdict(text: str) -> tuple[float | None, str]:
-    for match in re.finditer(r"\{.*?\}", text, re.DOTALL):
+    """The last JSON object in the reply that has a numeric score. Parsed properly, so a reason that
+    mentions braces (code like `{x}` or a dict) doesn't break it, and code shown earlier is skipped."""
+    decoder = json.JSONDecoder()
+    found: tuple[float, str] | None = None
+    for start in [i for i, ch in enumerate(text) if ch == "{"]:
         try:
-            data = json.loads(match.group(0))
+            data, _ = decoder.raw_decode(text, start)
         except json.JSONDecodeError:
             continue
-        if isinstance(data, dict) and isinstance(data.get("score"), (int, float)):
-            return max(0.0, min(10.0, float(data["score"]))), str(data.get("reason", ""))
+        if isinstance(data, dict) and isinstance(data.get("score"), (int, float)) and not isinstance(data["score"], bool):
+            found = max(0.0, min(10.0, float(data["score"]))), str(data.get("reason", ""))
+    if found:
+        return found
     return None, f"judge reply had no score: {text[:120]!r}"
 
 
