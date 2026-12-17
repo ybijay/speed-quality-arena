@@ -69,39 +69,26 @@ async def judge(client: httpx.AsyncClient, cfg: Config, task: Task, answer: str)
     prompt = JUDGE_PROMPT.format(
         prompt=task.prompt[:MAX_PROMPT_CHARS], goal=task.test.goal, answer=answer[:MAX_ANSWER_CHARS]
     )
-    # The judge gets one deadline for the whole verdict. httpx's timeout only fires when the stream goes
+    # One try, with one deadline for the whole verdict. httpx's timeout only fires when the stream goes
     # quiet, so a judge that keeps thinking (say, about a long answer) could otherwise run for many
-    # minutes and leave the card at "grading" with no end in sight.
+    # minutes and leave the card at "grading" with no end in sight. A failed verdict is retried by the
+    # race once every other model has been graded (see race.py), not here.
     deadline = cfg.run.judge_timeout_s
-    loop = asyncio.get_running_loop()
-    ends = loop.time() + deadline
-    cost, problem = 0.0, ""
-    # A quick failure (a network error, or a reply without the JSON) is worth one more try; running out
-    # of time or tokens isn't, since at temperature 0 it would only happen again.
-    for attempt in range(2):
-        left = ends - loop.time()
-        if attempt and left < 5:  # too little time left for a retry to finish
-            break
-        try:
-            result = await asyncio.wait_for(stream_chat(
-                client,
-                cfg.provider_for(cfg.judge),
-                cfg.judge,
-                [{"role": "user", "content": prompt}],
-                max_tokens=16384,
-                temperature=0.0,
-                timeout_s=min(cfg.run.timeout_s, left),
-            ), timeout=left)
-        except asyncio.TimeoutError:
-            return Verdict(None, f"judge took longer than {deadline:g}s", cost)
-        cost += result.cost_usd
-        if result.error:
-            problem = f"judge error: {result.error}"
-            continue
-        score, reason = parse_verdict(result.answer)
-        if score is not None:
-            return Verdict(score, reason, cost)
-        problem = reason
-        if result.truncated:
-            return Verdict(None, problem + " (judge ran out of tokens)", cost)
-    return Verdict(None, problem or f"judge took longer than {deadline:g}s", cost)
+    try:
+        result = await asyncio.wait_for(stream_chat(
+            client,
+            cfg.provider_for(cfg.judge),
+            cfg.judge,
+            [{"role": "user", "content": prompt}],
+            max_tokens=16384,
+            temperature=0.0,
+            timeout_s=min(cfg.run.timeout_s, deadline),
+        ), timeout=deadline)
+    except asyncio.TimeoutError:
+        return Verdict(None, f"judge took longer than {deadline:g}s")
+    if result.error:
+        return Verdict(None, f"judge error: {result.error}", result.cost_usd)
+    score, reason = parse_verdict(result.answer)
+    if score is None and result.truncated:
+        reason += " (judge ran out of tokens)"
+    return Verdict(score, reason, result.cost_usd)
