@@ -74,7 +74,9 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
 
     @app.get("/")
     def index() -> FileResponse:
-        return FileResponse(WEB_DIR / "index.html")
+        # no-cache: the browser checks for a newer page on every load, so after a `git pull` a plain
+        # refresh shows the new page instead of a stale cached copy.
+        return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/tasks")
     def tasks() -> list[dict]:
