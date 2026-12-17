@@ -11,10 +11,11 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from arena import race as race_mod
 from arena.config import Config, ConfigError, load_config
+from arena import report as report_mod
 from arena import suite as suite_mod
 from arena.tasks import load_tasks, suite_tasks
 
@@ -240,12 +241,18 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
 
     @app.get("/api/runs/{run_id}")
     def run(run_id: str) -> dict:
-        if "/" in run_id or "\\" in run_id or ".." in run_id:
-            raise HTTPException(404, "no such run")
-        for name, kind in (("results.json", "race"), ("suite.json", "suite")):
-            path = race_mod.RUNS_DIR / run_id / name
-            if path.is_file():
-                return {"kind": kind, **json.loads(path.read_text(encoding="utf-8"))}
-        raise HTTPException(404, "no such run")
+        try:
+            return report_mod.load_run(run_id)
+        except report_mod.RunNotFound:
+            raise HTTPException(404, "no such run") from None
+
+    @app.get("/api/runs/{run_id}/report.html")
+    def report(run_id: str) -> HTMLResponse:
+        """The run as one self-contained HTML file, downloaded."""
+        try:
+            page = report_mod.build_report(run_id)
+        except report_mod.RunNotFound:
+            raise HTTPException(404, "no such run") from None
+        return HTMLResponse(page, headers={"Content-Disposition": f'attachment; filename="arena-{run_id}.html"'})
 
     return app
