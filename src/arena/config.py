@@ -56,6 +56,7 @@ class RunSettings:
     max_tokens: int = 32768
     temperature: float = 0.0
     timeout_s: float = 600.0
+    judge_timeout_s: float = 150.0  # longest the judge may take on one answer before it counts as failed
     warmup: bool = True  # preload local models before the race starts
 
 
