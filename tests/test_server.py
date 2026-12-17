@@ -30,7 +30,10 @@ def events(text: str) -> list[tuple[str, dict]]:
 
 def test_page_and_lists(client):
     assert "Speed vs Quality Arena" in client.get("/").text
-    assert {t["key"] for t in client.get("/api/tasks").json()} == {"coding", "reasoning", "summarizing"}
+    listed = client.get("/api/tasks").json()
+    assert {"coding", "reasoning", "summarizing"} <= {t["key"] for t in listed}
+    assert sum(t["suite"] == "genbench" for t in listed) == 14
+    assert max(len(t["prompt"]) for t in listed) < 6200  # long-context logs are cut for the page
     models = {m["label"]: m for m in client.get("/api/models").json()}
     assert models["GLM 5.3 Flash"]["status"] == "ready"
 

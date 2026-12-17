@@ -120,6 +120,15 @@
   tr.detail td { text-align: left; background: var(--surface-2); font-size: 13px; }
   tr.detail pre { white-space: pre-wrap; max-height: 300px; overflow: auto; font: 12px/1.45 var(--mono); margin: 8px 0 0; }
   .check { display: flex; gap: 6px; }
+  #matrix { font-size: 13px; }
+  #matrix td { white-space: nowrap; }
+  #matrix th { white-space: normal; max-width: 120px; vertical-align: bottom; }
+  #matrix td:first-child { white-space: normal; min-width: 200px; }
+  #matrix td small { color: var(--text-tertiary); margin-left: 4px; }
+  #matrix tr.current td { background: var(--surface-2); }
+  #matrix tr.left-out td:first-child { color: var(--text-tertiary); }
+  #matrix td.top { font-weight: 700; }
+  .seg.suite { border-style: dashed; }
   .check .ok { color: var(--good); }
   .check .miss { color: var(--critical); }
   .muted { color: var(--text-secondary); }
@@ -147,6 +156,16 @@
     <div class="error-box" id="error" role="alert"></div>
   </section>
 
+  <section id="suite" hidden>
+    <h2 id="suite-title">Suite</h2>
+    <div class="panel" style="overflow-x:auto">
+      <table id="matrix" aria-label="Quality per test and model">
+        <thead></thead><tbody></tbody>
+      </table>
+      <div class="footnote">Quality per test (time in grey). <i>skip</i> = the prompt doesn't fit that model's context window; tests anyone skipped or failed are left out of the averages. ⚠ = ran out of tokens.</div>
+    </div>
+  </section>
+
   <h2 id="race-title" hidden>Race</h2>
   <section class="lanes" id="lanes" aria-live="polite"></section>
 
@@ -169,7 +188,7 @@
           <thead><tr><th>Model</th><th>Quality</th><th>TTFT</th><th>tok/s</th><th>Total</th><th>Cost</th></tr></thead>
           <tbody></tbody>
         </table>
-        <div class="footnote">Quality = half rubric checks, half open-model judge. Click a row for the checks and the answer. ~ = token count estimated.</div>
+        <div class="footnote" id="board-note">Quality = half rubric checks, half open-model judge. Click a row for the checks and the answer. ~ = token count estimated.</div>
       </div>
     </div>
   </section>
@@ -202,11 +221,22 @@ async function init() {
     [state.tasks, state.models] = await Promise.all([getJSON("/api/tasks"), getJSON("/api/models")]);
   } catch (e) { $("#error").textContent = e.message; return; }
   const tasksBox = $("#tasks");
-  for (const t of state.tasks) {
+  for (const t of state.tasks.filter((t) => t.suite === "arena")) {
     const b = el("button", { class: "seg", "aria-pressed": "false", text: t.title });
     b.onclick = () => pickTask(t.key);
     b.dataset.key = t.key;
     tasksBox.append(b);
+  }
+  const genbench = state.tasks.filter((t) => t.suite === "genbench");
+  if (genbench.length) {
+    const select = el("select", { id: "gb-pick", "aria-label": "One GenBench test" },
+                      el("option", { value: "", text: "One GenBench test…" }));
+    for (const t of genbench) select.append(el("option", { value: t.key, text: t.title }));
+    select.onchange = () => select.value && pickTask(select.value);
+    const all = el("button", { class: "seg suite", "aria-pressed": "false", text: `Full GenBench suite (${genbench.length} tests)` });
+    all.dataset.key = "suite:genbench";
+    all.onclick = () => pickTask("suite:genbench");
+    tasksBox.append(select, all);
   }
   pickTask(state.tasks[0]?.key);
   const modelsBox = $("#models");
@@ -224,8 +254,14 @@ async function init() {
 
 function pickTask(key) {
   state.task = key;
+  const suite = key.startsWith("suite:");
   for (const b of document.querySelectorAll("#tasks .seg")) b.setAttribute("aria-pressed", String(b.dataset.key === key));
-  $("#prompt").textContent = state.tasks.find((t) => t.key === key)?.prompt || "";
+  const gb = $("#gb-pick");
+  if (gb) { gb.value = state.tasks.find((t) => t.key === key && t.suite === "genbench") ? key : ""; gb.classList.toggle("picked", !!gb.value); }
+  $("#go").textContent = suite ? "Run the suite" : "Start race";
+  $("#prompt").textContent = suite
+    ? state.tasks.filter((t) => t.suite === key.slice(6)).map((t, i) => `${i + 1}. ${t.title}${t.judged ? "" : " (rubric only)"}\n   ${t.goal}`).join("\n\n")
+    : state.tasks.find((t) => t.key === key)?.prompt || "";
 }
 
 async function loadRuns() {
@@ -233,7 +269,8 @@ async function loadRuns() {
   select.length = 1;
   try {
     for (const r of await getJSON("/api/runs")) {
-      select.append(el("option", { value: r.id, text: `${r.started_at.replace("T", " ")} · ${r.task} · ${r.models} models` }));
+      const what = r.kind === "suite" ? `${r.task} suite, ${r.tests} tests` : r.task;
+      select.append(el("option", { value: r.id, text: `${r.started_at.replace("T", " ")} · ${what} · ${r.models} models` }));
     }
   } catch { /* no runs yet */ }
 }
@@ -285,27 +322,20 @@ function tick() {
   }
 }
 
-function startRace() {
-  if (state.source) state.source.close();
-  const chosen = [...document.querySelectorAll("#models input:checked")].map((i) => i.value);
-  $("#error").textContent = "";
-  if (!state.task) return;
-  if (!chosen.length) { $("#error").textContent = "Pick at least one model that is ready."; return; }
+function chosenModels() {
+  return [...document.querySelectorAll("#models input:checked")].map((i) => i.value);
+}
+
+function resetLanes(labels, title) {
   $("#lanes").replaceChildren();
-  $("#results").hidden = true;
   $("#race-title").hidden = false;
-  $("#race-title").textContent = `Race: ${state.tasks.find((t) => t.key === state.task).title}`;
+  $("#race-title").textContent = title;
   state.lanes = {}; state.entries = {}; state.finishOrder = 0;
-  for (const label of chosen) state.lanes[label] = makeLane(label);
-  $("#go").disabled = true;
-  clearInterval(ticker); ticker = setInterval(tick, 100);
+  for (const label of labels) state.lanes[label] = makeLane(label);
+}
 
-  const params = new URLSearchParams({ task: state.task, judge: $("#judge").checked });
-  for (const label of chosen) params.append("models", label);  // labels may contain commas
-  const src = new EventSource(`/api/race?${params}`);
-  state.source = src;
-  const on = (name, fn) => src.addEventListener(name, (e) => fn(JSON.parse(e.data)));
-
+// The lane events, shared by a single race and each race of a suite.
+function attachRaceHandlers(src, on) {
   on("warmup", ({ label }) => {
     const L = state.lanes[label]; L.loading = performance.now(); L.status.textContent = "loading model…";
     for (const other of Object.values(state.lanes)) {
@@ -354,10 +384,15 @@ function startRace() {
     L.score.replaceChildren("Quality ", el("b", { text: fmt(entry.quality, 0) }), ` · rubric ${fmt(entry.auto_score, 0)}` + judged);
     if (entry.judge_score === null && entry.judge_reason) L.score.title = entry.judge_reason;
   });
-  on("result", (result) => {
-    finish(result.best, Object.values(state.entries));
-    loadRuns();
-  });
+}
+
+function openStream(url, onResult, what) {
+  const src = new EventSource(url);
+  state.source = src;
+  const on = (name, fn) => src.addEventListener(name, (e) => fn(JSON.parse(e.data)));
+  attachRaceHandlers(src, on);
+  let finished = false;
+  on("result", (result) => { finished = true; src.close(); onResult(result); loadRuns(); });
   const stop = (message) => {
     src.close();
     if (state.source === src) state.source = null;
@@ -365,14 +400,110 @@ function startRace() {
     if (message) $("#error").textContent = message;
     for (const L of Object.values(state.lanes)) if (!L.done) L.status.textContent = "stopped";
   };
-  on("failed", ({ error }) => stop(`Race failed: ${error}`));
+  on("failed", ({ error }) => stop(`${what} failed: ${error}`));
   src.onerror = () => {
-    // EventSource would quietly reconnect and start a second race; stop instead and say so.
-    if (state.source !== src || !$("#results").hidden) return;
+    // EventSource would quietly reconnect and start the work again; stop instead and say so.
+    if (state.source !== src || finished) return;
     stop($("#error").textContent || "Lost the connection to the arena server. Check the terminal running `arena web`.");
   };
-  src.addEventListener("result", () => src.close());
+  return { src, on };
 }
+
+function startRace() {
+  if (state.source) state.source.close();
+  const chosen = chosenModels();
+  $("#error").textContent = "";
+  if (!state.task) return;
+  if (!chosen.length) { $("#error").textContent = "Pick at least one model that is ready."; return; }
+  if (state.task.startsWith("suite:")) return startSuite(state.task.slice(6), chosen);
+  $("#results").hidden = true;
+  $("#suite").hidden = true;
+  resetLanes(chosen, `Race: ${state.tasks.find((t) => t.key === state.task).title}`);
+  $("#go").disabled = true;
+  clearInterval(ticker); ticker = setInterval(tick, 100);
+
+  const params = new URLSearchParams({ task: state.task, judge: $("#judge").checked });
+  for (const label of chosen) params.append("models", label);  // labels may contain commas
+  openStream(`/api/race?${params}`, (result) => finish(result.best, Object.values(state.entries)), "Race");
+}
+
+// ------------------------------------------------------------------ suites
+
+function startSuite(suite, chosen) {
+  $("#results").hidden = true;
+  $("#lanes").replaceChildren();
+  $("#go").disabled = true;
+  clearInterval(ticker); ticker = setInterval(tick, 100);
+  const params = new URLSearchParams({ suite, judge: $("#judge").checked });
+  for (const label of chosen) params.append("models", label);
+  const { on } = openStream(`/api/suite?${params}`, (result) => {
+    $("#go").disabled = false; clearInterval(ticker);
+    $("#race-title").hidden = true; $("#lanes").replaceChildren(); state.lanes = {};
+    showSuite(result);
+  }, "Suite");
+  on("begin", ({ tests, models }) => {
+    $("#suite").hidden = false;
+    $("#suite-title").textContent = `Suite: ${tests.length} tests, one race at a time`;
+    buildMatrix(tests, models);
+  });
+  on("test_begin", ({ index, total, key, title, judged }) => {
+    $("#suite-title").textContent = `Suite: test ${index + 1} of ${total}`;
+    for (const row of document.querySelectorAll("#matrix tbody tr")) row.classList.toggle("current", row.dataset.key === key);
+    resetLanes(chosen, `Test ${index + 1} of ${total}: ${title}` + (judged ? "" : " (rubric only)"));
+  });
+  on("test_done", (test) => fillMatrixRow(test));
+}
+
+function buildMatrix(tests, models) {
+  $("#matrix thead").replaceChildren(el("tr", {}, el("th", { text: "Test" }), ...models.map((m) => el("th", { text: m }))));
+  const body = $("#matrix tbody");
+  body.replaceChildren();
+  for (const t of tests) {
+    const row = el("tr", {}, el("td", { text: t.title }), ...models.map(() => el("td", { class: "muted", text: "·" })));
+    row.dataset.key = t.key;
+    body.append(row);
+  }
+  state.matrixModels = models;
+}
+
+function fillMatrixRow(test) {
+  const row = [...document.querySelectorAll("#matrix tbody tr")].find((r) => r.dataset.key === test.key);
+  if (!row) return;
+  row.classList.remove("current");
+  const answered = test.entries.filter((e) => !e.error && e.quality !== null);
+  const top = answered.length ? Math.max(...answered.map((e) => e.quality)) : null;
+  state.matrixModels.forEach((label, i) => {
+    const e = test.entries.find((x) => x.label === label);
+    const cell = row.children[i + 1];
+    cell.className = "";
+    if (!e) { cell.textContent = "–"; return; }
+    if (e.skipped) { cell.replaceChildren(el("i", { class: "muted", text: "skip" })); cell.title = e.error; return; }
+    if (e.error) { cell.replaceChildren(el("span", { class: "muted", text: "error" })); cell.title = e.error; return; }
+    cell.replaceChildren((label === test.best ? "★ " : "") + fmt(e.quality, 0) + (e.truncated ? " ⚠" : ""),
+                         el("small", { text: fmt(e.total_s, 0, "s") }));
+    cell.classList.toggle("top", e.quality === top);
+    cell.title = `quality ${fmt(e.quality, 0)} · ${fmt(e.total_s, 1, "s")} · first token ${fmt(e.ttft_s, 2, "s")} · $${(e.cost_usd || 0).toFixed(4)}`;
+  });
+}
+
+function showSuite(data) {
+  $("#suite").hidden = false;
+  $("#suite-title").textContent = `${data.title}: averages use the ${data.common.length} tests every model answered`;
+  buildMatrix(data.tests.map((t) => ({ key: t.key, title: t.title })), data.models);
+  for (const t of data.tests) fillMatrixRow(t);
+  for (const row of document.querySelectorAll("#matrix tbody tr")) row.classList.toggle("left-out", !data.common.includes(row.dataset.key));
+  // Per-model totals drive the same best-pick card, chart and scoreboard as a single race.
+  const entries = data.totals.map((t) => ({
+    suite: t, quality: t.quality, auto_score: null, judge_score: null, judge_reason: "", checks: [],
+    completion: { label: t.label, model: t.label, total_s: t.total_s, ttft_s: t.ttft_median_s, tokens_per_sec: t.tps_median,
+                  cost_usd: t.cost_usd, truncated: false, tokens_estimated: false, answer: "",
+                  error: t.quality === null ? "answered none of the common tests" : null },
+  }));
+  showResults(data.best, entries);
+  $("#board-note").textContent = "Suite totals: quality is the average, Total the sum of times, TTFT and tok/s the medians, over the tests every model answered. Cost covers every test the model ran.";
+}
+
+const RACE_NOTE = "Quality = half rubric checks, half open-model judge. Click a row for the checks and the answer. ~ = token count estimated.";
 
 function finish(best, entries) {
   $("#go").disabled = false;
@@ -380,6 +511,7 @@ function finish(best, entries) {
   if (state.source) { state.source.close(); state.source = null; }
   for (const [label, L] of Object.entries(state.lanes)) L.lane.classList.toggle("is-best", label === best);
   showResults(best, entries);
+  $("#board-note").textContent = RACE_NOTE;
 }
 
 // ------------------------------------------------------------------ results
@@ -393,7 +525,9 @@ function showResults(best, entries) {
     const top = Math.max(...ok.map((e) => e.quality));
     const fastest = [...ok].sort((x, y) => x.completion.total_s - y.completion.total_s)[0];
     const topModel = ok.find((e) => e.quality === top);
-    let why = `Quality ${fmt(b.quality, 0)} in ${fmt(b.completion.total_s, 1, "s")} for $${b.completion.cost_usd.toFixed(4)}.`;
+    let why = b.suite
+      ? `Average quality ${fmt(b.quality, 0)} over ${b.suite.tests_scored} tests, ${fmt(b.completion.total_s, 0, "s")} in all, for $${b.completion.cost_usd.toFixed(3)}.`
+      : `Quality ${fmt(b.quality, 0)} in ${fmt(b.completion.total_s, 1, "s")} for $${b.completion.cost_usd.toFixed(4)}.`;
     if (topModel.completion.label !== best) {
       const x = topModel.completion.total_s / Math.max(0.01, b.completion.total_s);
       why += ` The top scorer (${topModel.completion.label}, ${fmt(top, 0)}) took ${x.toFixed(1)}× as long.`;
@@ -430,7 +564,12 @@ function drawBoard(entries, best) {
     }
     const detail = el("tr", { class: "detail", hidden: "" });
     const cell = el("td", { colspan: "6" });
-    if (!c.error) {
+    if (e.suite) {
+      const t = e.suite;
+      cell.append(el("div", { text: `Answered ${t.tests_answered} tests; ${t.tests_scored} count toward the averages.` +
+                                     ` Median time per test ${fmt(t.median_s, 1, "s")}.` +
+                                     (t.truncated ? ` Ran out of tokens on ${t.truncated}.` : "") }));
+    } else if (!c.error) {
       cell.append(el("div", { text: `Rubric ${fmt(e.auto_score, 0)}/100 · Judge ${e.judge_score === null ? "–" : fmt(e.judge_score, 1) + "/10"}` +
                                (e.judge_reason ? ` · "${e.judge_reason}"` : "") }));
       for (const ch of e.checks || []) {
@@ -556,9 +695,16 @@ $("#runs").onchange = async (ev) => {
     const data = await getJSON(`/api/runs/${encodeURIComponent(ev.target.value)}`);
     if (state.source) { state.source.close(); state.source = null; }
     $("#lanes").replaceChildren(); state.lanes = {};
+    if (data.kind === "suite") {
+      $("#race-title").hidden = true;
+      showSuite(data);
+      return;
+    }
+    $("#suite").hidden = true;
     $("#race-title").hidden = false;
     $("#race-title").textContent = `Saved run: ${data.title} (${data.started_at.replace("T", " ")})`;
     showResults(data.best, data.entries);
+    $("#board-note").textContent = RACE_NOTE;
   } catch (e) { $("#error").textContent = e.message; }
 };
 

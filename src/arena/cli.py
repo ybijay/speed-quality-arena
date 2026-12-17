@@ -22,8 +22,13 @@ console = Console()
 @app.command("tasks")
 def list_tasks() -> None:
     """List the tasks you can race."""
-    for key, task in load_tasks().items():
-        console.print(f"[bold]{key}[/]  {task.title}\n    {task.test.goal}")
+    tasks = load_tasks()
+    for suite in ("arena", "genbench"):
+        console.print(f"\n[bold underline]{suite}[/]" + ("  (run them all: arena suite genbench)" if suite == "genbench" else ""))
+        for key, task in tasks.items():
+            if task.suite == suite:
+                note = "" if task.judged else "  [dim](rubric only)[/]"
+                console.print(f"[bold]{key}[/]  {task.title}{note}\n    [dim]{task.test.goal}[/]")
 
 
 @app.command("models")
@@ -154,6 +159,61 @@ def run_race(
     if result.judge_cost_usd:
         console.print(f"Judge cost: ${result.judge_cost_usd:.4f}")
     console.print(f"Saved to {result.folder}")
+
+
+def _pick_models(cfg, model: list[str] | None):
+    if not model:
+        return [s for s in cfg.models if s.enabled]
+    specs = []
+    for key in model:
+        spec = cfg.find(key)
+        if spec is None:
+            raise typer.BadParameter(f"no model matches '{key}'")
+        specs.append(spec)
+    return specs
+
+
+@app.command("suite")
+def run_suite_cmd(
+    suite: str = typer.Argument("genbench", help="Which tasks: genbench (its 14 tests) or arena (tasks.toml)"),
+    model: list[str] = typer.Option(None, "--model", "-m", help="Only these models (label or id); repeatable"),
+    no_judge: bool = typer.Option(False, "--no-judge", help="Skip the LLM judge; use rubric scores alone"),
+) -> None:
+    """Run every test in a suite, one race after another, and total up each model."""
+    from arena.suite import run_suite
+    from arena.tasks import suite_tasks
+
+    cfg = load_config()
+    tasks = suite_tasks(load_tasks(), suite)
+    if not tasks:
+        raise typer.BadParameter(f"no tests in suite '{suite}'")
+    specs = _pick_models(cfg, model)
+    console.print(f"Running {len(tasks)} tests on {len(specs)} models, one test at a time.")
+
+    def on_event(kind: str, payload) -> None:
+        if kind == "test_begin":
+            console.print(f"[bold]{payload['index'] + 1}/{payload['total']}[/] {payload['title']} …")
+        elif kind == "test_done":
+            parts = []
+            for e in payload["entries"]:
+                value = "skip" if e["skipped"] else "err" if e["error"] else _fmt(e["quality"], "", 0)
+                parts.append(f"{e['label']} {value} ({_fmt(e['total_s'], 's', 0)})")
+            console.print("    " + " · ".join(parts) + (f"  best: [green]{payload['best']}[/]" if payload["best"] else ""))
+
+    result = asyncio.run(run_suite(cfg, suite, tasks, specs, use_judge=not no_judge, on_event=on_event))
+    table = Table("model", "quality", "tests", "total time", "median", "TTFT", "tok/s", "cost",
+                  title=f"{result.title}: averages over the {len(result.common)} tests every model answered")
+    for t in sorted(result.totals, key=lambda t: -(t.quality or -1)):
+        name = f"[bold green]{t.label} ★[/]" if t.label == result.best else t.label
+        if t.truncated:
+            name += f" [yellow]({t.truncated} ran out of tokens)[/]"
+        table.add_row(name, _fmt(t.quality, "", 1), f"{t.tests_answered}/{len(result.tests)}", _fmt(t.total_s, "s", 0),
+                      _fmt(t.median_s, "s", 1), _fmt(t.ttft_median_s, "s"), _fmt(t.tps_median, "", 0),
+                      f"${t.cost_usd:.3f}")
+    console.print(table)
+    if result.best:
+        console.print(f"Best pick for this suite: [bold green]{result.best}[/]")
+    console.print(f"Judge cost: ${result.judge_cost_usd:.3f}. Saved to {result.folder}")
 
 
 @app.command("web")

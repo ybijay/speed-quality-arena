@@ -69,6 +69,22 @@ They are separate accounts with separate keys, and both start with `fw_`:
   scoreboard shows which one it picked, e.g. `Nexus Auto → glm-5p3`. Try it alone with
   `uv run arena race reasoning -m "Nexus Auto" --no-judge`.
 
+### The full GenBench suite
+
+Every GenBench test is also a task (`uv run arena tasks` lists them). To run all 14, one race after
+another:
+
+```powershell
+uv run arena suite genbench              # or pick "Full GenBench suite" on the web page
+```
+
+It prints each test's scores as it goes, then a table per model: average quality, total and median
+time, median time to first token and tokens/sec, and cost, plus the suite's best pick. Averages only
+use the tests every model answered: a model whose `context_window` in `arena.toml` is too small for a
+long-context test (Blueboy's Qwen at 32K skips the 48K log) leaves that test out for everyone.
+Long-context tests are graded by their rubric alone, since the log is too big to hand the judge.
+Saved suites reopen from **Past runs**.
+
 ### Local models (Ollama)
 
 The last model in `arena.toml` is Qwen3.6 on Blueboy's Ollama. It is off by default; set

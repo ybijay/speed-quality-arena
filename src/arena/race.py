@@ -34,6 +34,7 @@ class Entry:
     judge_score: float | None = None  # 0-10
     judge_reason: str = ""
     quality: float | None = None  # 0-100
+    judge_cost_usd: float = 0.0
     checks: list[dict] = field(default_factory=list)
 
 
@@ -93,9 +94,10 @@ async def race(
     on_event: RaceEvent | None = None,
     save: bool = True,
     transport: httpx.AsyncBaseTransport | None = None,
+    folder: Path | None = None,
 ) -> RaceResult:
     started = datetime.now()
-    folder = RUNS_DIR / f"{started:%Y-%m-%d_%H%M%S}_{task.key}"
+    folder = folder or RUNS_DIR / f"{started:%Y-%m-%d_%H%M%S}_{task.key}"
     messages = task.messages()
     limits = httpx.Limits(max_connections=len(models) + 4)
     async with httpx.AsyncClient(limits=limits, timeout=cfg.run.timeout_s, transport=transport) as client:
@@ -113,6 +115,14 @@ async def race(
             await asyncio.gather(*(warm(s) for s in models if needs_warmup(cfg.provider_for(s))))
 
         async def run_one(spec: ModelSpec) -> Entry:
+            if spec.context_window and task.prompt_tokens > spec.context_window:
+                completion = Completion(spec.label, spec.model, spec.provider, skipped=True,
+                                        error=f"skipped: needs a ~{task.prompt_tokens // 1000}k-token context window, "
+                                              f"this model has {spec.context_window // 1000}k")
+                await _emit(on_event, spec.label, "done", completion)
+                entry = Entry(completion)
+                await _emit(on_event, spec.label, "graded", entry)
+                return entry
             await _emit(on_event, spec.label, "start", time.perf_counter())
 
             async def stream_cb(kind: str, text: str) -> None:
@@ -134,17 +144,17 @@ async def race(
             if not completion.error:
                 grade = auto_grade(task, completion.answer, folder / _slug(spec.label), completion.reasoning)
                 entry.auto_score, entry.checks = grade.score, grade.checks
-                if use_judge:
+                if use_judge and task.judged:
                     verdict = await judge(client, cfg, task, completion.answer)
                     entry.judge_score, entry.judge_reason = verdict.score, verdict.reason
-                    entry._judge_cost = verdict.cost_usd  # type: ignore[attr-defined]
+                    entry.judge_cost_usd = verdict.cost_usd
                 entry.quality = combine(entry.auto_score, entry.judge_score)
             await _emit(on_event, spec.label, "graded", entry)
             return entry
 
         entries = await asyncio.gather(*(run_one(spec) for spec in models))
 
-    judge_cost = round(sum(getattr(e, "_judge_cost", 0.0) for e in entries), 6)
+    judge_cost = round(sum(e.judge_cost_usd for e in entries), 6)
     result = RaceResult(task.key, task.title, started.isoformat(timespec="seconds"), list(entries),
                         pick_best(list(entries)), judge_cost)
     if save:

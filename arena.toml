@@ -71,6 +71,7 @@ label = "Qwen3.6 35B-A3B (Blueboy, local)"
 provider = "ollama"
 model = "qwen3.6:35b-a3b-coding-mtp-q4_K_M"
 enabled = false   # turn on when running from the LAN
+context_window = 32768   # Blueboy serves it at 32K; longer GenBench logs are skipped for it
 
 [judge]
 provider = "fireworks"
