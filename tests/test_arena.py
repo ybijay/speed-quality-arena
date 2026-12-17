@@ -146,3 +146,31 @@ def test_arena_toml_has_nexus_auto():
     spec = cfg.find("Nexus Auto")
     assert spec is not None and spec.model == "auto"
     assert cfg.provider_for(spec).api_key_env == "NEXUS_API_KEY"
+
+
+def test_split_think_with_only_a_closing_tag():
+    answer, thoughts = split_think("Let me trace q1... ```\n[1]\n```\n</think>\n```json\n{\"q1\": 2}\n```")
+    assert answer == '```json\n{"q1": 2}\n```'
+    assert "trace q1" in thoughts
+
+
+def test_truncated_reasoning_is_flagged():
+    spec = ModelSpec("A", "fw", "model-a", max_tokens=99)
+    cfg = cfg_with([spec])
+    sent = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+        from fake_server import sse
+        sent.update(_json.loads(request.content))
+        chunks = [{"choices": [{"index": 0, "delta": {"reasoning_content": "thinking " * 50}}]},
+                  {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}]
+        return httpx.Response(200, content=sse(chunks))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await stream_chat(client, cfg.providers["fw"], spec, [], max_tokens=16384, temperature=0, timeout_s=5)
+
+    out = asyncio.run(go())
+    assert sent["max_tokens"] == 99  # the model's own limit wins
+    assert out.truncated and out.answer == "" and out.reasoning

@@ -324,7 +324,7 @@ function startRace() {
     state.entries[label] = entry;
     const L = state.lanes[label];
     if (entry.completion.error) return;
-    L.status.textContent = "done";
+    L.status.textContent = entry.completion.truncated ? "ran out of tokens" : "done";
     L.score.replaceChildren("Quality ", el("b", { text: fmt(entry.quality, 0) }),
       ` · rubric ${fmt(entry.auto_score, 0)}` + (entry.judge_score !== null ? ` · judge ${fmt(entry.judge_score, 1)}/10` : ""));
   });
@@ -386,7 +386,8 @@ function drawBoard(entries, best) {
   const sorted = [...entries].sort((a, b) => (b.quality ?? -1) - (a.quality ?? -1));
   for (const e of sorted) {
     const c = e.completion;
-    let name = c.label + (c.served_model && short(c.served_model) !== short(c.model) ? ` → ${short(c.served_model)}` : "");
+    let name = c.label + (c.served_model && short(c.served_model) !== short(c.model) ? ` → ${short(c.served_model)}` : "")
+               + (c.truncated ? " (ran out of tokens)" : "");
     const first = el("td", {}, ...(c.label === best ? [el("span", { class: "star", text: "★ " })] : []), name);
     const row = el("tr", { class: "entry" }, first);
     if (c.error) {

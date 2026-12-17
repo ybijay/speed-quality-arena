@@ -68,7 +68,7 @@ async def judge(client: httpx.AsyncClient, cfg: Config, task: Task, answer: str)
         cfg.provider_for(cfg.judge),
         cfg.judge,
         [{"role": "user", "content": prompt}],
-        max_tokens=2048,
+        max_tokens=8192,
         temperature=0.0,
         timeout_s=cfg.run.timeout_s,
     )

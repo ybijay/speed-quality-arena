@@ -41,6 +41,7 @@ class Completion:
     tokens_estimated: bool = False  # True when the server didn't report usage and we estimated from text
     cost_usd: float = 0.0
     finish_reason: str | None = None
+    truncated: bool = False  # the server stopped at max_tokens ("length"), often mid-reasoning
     error: str | None = None
 
     def to_dict(self) -> dict:
@@ -48,9 +49,16 @@ class Completion:
 
 
 def split_think(text: str) -> tuple[str, str]:
-    """Some models put their reasoning in <think>...</think> inside the answer; separate it."""
+    """Some models put their reasoning in <think>...</think> inside the answer; separate it.
+
+    Chat templates often open the <think> tag in the prompt, so the reply carries only the closing
+    tag: then everything before the last </think> is reasoning."""
     thoughts = "".join(m.group(0) for m in THINK_BLOCK.finditer(text))
-    return THINK_BLOCK.sub("", text).strip(), thoughts
+    answer = THINK_BLOCK.sub("", text)
+    if "</think>" in answer:
+        before, _, answer = answer.rpartition("</think>")
+        thoughts = before + "</think>" + thoughts
+    return answer.strip(), thoughts
 
 
 async def _emit(on_event: OnEvent | None, kind: str, text: str) -> None:
@@ -81,7 +89,7 @@ async def stream_chat(
         "model": spec.model,
         "messages": messages,
         "stream": True,
-        "max_tokens": max_tokens,
+        "max_tokens": spec.max_tokens or max_tokens,
         "temperature": temperature,
     }
     if provider.stream_usage_option:
@@ -144,6 +152,7 @@ async def stream_chat(
     out.total_s = round(end - start, 3)
     out.ttft_s = round(first - start, 3) if first is not None else None
     out.first_answer_s = round(first_answer - start, 3) if first_answer is not None else None
+    out.truncated = out.finish_reason == "length"
     out.answer, inline_thoughts = split_think("".join(answer))
     out.reasoning = "".join(reasoning) + inline_thoughts
 

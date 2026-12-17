@@ -96,6 +96,8 @@ def scoreboard(result: RaceResult) -> Table:
         if c.error:
             table.add_row(name, f"[red]{c.error[:60]}[/]", "", "", "", "", "", "")
             continue
+        if c.truncated:
+            name += " [yellow](hit max_tokens)[/]"
         table.add_row(
             name, _fmt(e.quality, "", 1), _fmt(e.auto_score, "", 1), _fmt(e.judge_score, "/10", 1),
             _fmt(c.ttft_s, "s"), _fmt(c.tokens_per_sec, "", 1) + ("~" if c.tokens_estimated else ""),
