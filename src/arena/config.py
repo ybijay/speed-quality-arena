@@ -33,6 +33,7 @@ class ModelSpec:
     price_in: float = 0.0  # USD per 1M input tokens
     price_out: float = 0.0  # USD per 1M output tokens
     enabled: bool = True
+    max_tokens: int | None = None  # overrides [run] max_tokens for this model
     # For routers like Nexus Auto, whose response names the model that actually served the turn:
     # {served model id: [price_in, price_out]}. Unlisted served models cost price_in/price_out.
     served_prices: dict[str, list[float]] = field(default_factory=dict)
@@ -40,7 +41,7 @@ class ModelSpec:
 
 @dataclass
 class RunSettings:
-    max_tokens: int = 4096
+    max_tokens: int = 16384
     temperature: float = 0.2
     timeout_s: float = 300.0
 

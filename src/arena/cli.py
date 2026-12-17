@@ -96,6 +96,8 @@ def scoreboard(result: RaceResult) -> Table:
         if c.error:
             table.add_row(name, f"[red]{c.error[:60]}[/]", "", "", "", "", "", "")
             continue
+        if c.truncated:
+            name += " [yellow](hit max_tokens)[/]"
         table.add_row(
             name, _fmt(e.quality, "", 1), _fmt(e.auto_score, "", 1), _fmt(e.judge_score, "/10", 1),
             _fmt(c.ttft_s, "s"), _fmt(c.tokens_per_sec, "", 1) + ("~" if c.tokens_estimated else ""),
@@ -144,6 +146,27 @@ def run_race(
     if result.judge_cost_usd:
         console.print(f"Judge cost: ${result.judge_cost_usd:.4f}")
     console.print(f"Saved to {result.folder}")
+
+
+@app.command("web")
+def web(
+    port: int = typer.Option(8000, help="Port to listen on"),
+    host: str = typer.Option("127.0.0.1", help="Use 0.0.0.0 to let other machines on your network open it"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the page in your browser"),
+) -> None:
+    """Serve the arena's web page."""
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from arena.server import create_app
+
+    url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}"
+    console.print(f"Arena running at [bold]{url}[/]  (Ctrl+C to stop)")
+    if open_browser:
+        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":

@@ -31,6 +31,22 @@ copy .env.example .env    # then put your keys in .env
 
 On macOS or Linux use `cp` instead of `copy`. `.env` is gitignored; keys never go in `arena.toml`.
 
+## The web page
+
+```powershell
+uv run arena web            # opens http://localhost:8000
+```
+
+Pick a task and models, then **Start race**. Each model gets a lane that streams its answer live
+(reasoning in grey) with a running clock, time to first token and tokens per second. When all are
+done you get the best pick, a quality-against-time scatter chart and a scoreboard; click a row to
+see which rubric checks passed and the full answer. **Past runs** reopens any saved race.
+
+`uv run arena web --host 0.0.0.0` lets other machines on your network open it.
+
+To try the page without any API keys, `uv run python tests/slow_fake.py` serves it on port 8001
+against simulated models. Nothing it shows is a real measurement.
+
 ## Run a race
 
 ```powershell
