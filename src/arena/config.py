@@ -34,6 +34,9 @@ class ModelSpec:
     price_out: float = 0.0  # USD per 1M output tokens
     enabled: bool = True
     max_tokens: int | None = None  # overrides [run] max_tokens for this model
+    # Fireworks' reasoning_effort for models that think: "low", "medium", "high", ... or a token cap.
+    # Unset sends nothing, so the model uses its own default.
+    reasoning_effort: str | int | None = None
     # For routers like Nexus Auto, whose response names the model that actually served the turn:
     # {served model id: [price_in, price_out]}. Unlisted served models cost price_in/price_out.
     served_prices: dict[str, list[float]] = field(default_factory=dict)

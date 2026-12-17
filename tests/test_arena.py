@@ -187,3 +187,22 @@ def test_truncated_reasoning_is_flagged():
     out = asyncio.run(go())
     assert sent["max_tokens"] == 99  # the model's own limit wins
     assert out.truncated and out.answer == "" and out.reasoning
+
+
+def test_reasoning_effort_is_sent_only_when_set():
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+        from fake_server import sse
+        sent.append(_json.loads(request.content))
+        return httpx.Response(200, content=sse([{"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]}]))
+
+    async def go(spec):
+        cfg = cfg_with([spec])
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await stream_chat(client, cfg.providers["fw"], spec, [], max_tokens=10, temperature=0, timeout_s=5)
+
+    asyncio.run(go(ModelSpec("A", "fw", "a", reasoning_effort="low")))
+    asyncio.run(go(ModelSpec("B", "fw", "b")))
+    assert sent[0]["reasoning_effort"] == "low" and "reasoning_effort" not in sent[1]
