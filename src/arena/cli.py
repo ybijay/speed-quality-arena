@@ -89,7 +89,10 @@ def scoreboard(result: RaceResult) -> Table:
     ordered = sorted(result.entries, key=lambda e: (e.quality is None, -(e.quality or 0)))
     for e in ordered:
         c = e.completion
-        name = f"[bold green]{c.label} ★[/]" if c.label == result.best else c.label
+        label = c.label
+        if c.served_model and c.served_model.rsplit("/", 1)[-1] != c.model.rsplit("/", 1)[-1]:
+            label += f" → {c.served_model.rsplit('/', 1)[-1]}"  # a router (Nexus Auto) picked this model
+        name = f"[bold green]{label} ★[/]" if c.label == result.best else label
         if c.error:
             table.add_row(name, f"[red]{c.error[:60]}[/]", "", "", "", "", "", "")
             continue

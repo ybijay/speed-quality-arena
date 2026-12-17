@@ -29,6 +29,7 @@ class Completion:
     label: str
     model: str
     provider: str
+    served_model: str | None = None  # the model the server says answered; differs from model for routers (auto)
     answer: str = ""
     reasoning: str = ""
     ttft_s: float | None = None
@@ -113,6 +114,8 @@ async def stream_chat(
                     chunk = json.loads(data)
                 except json.JSONDecodeError:
                     continue
+                if chunk.get("model") and out.served_model is None:
+                    out.served_model = chunk["model"]
                 if chunk.get("usage"):
                     usage = chunk["usage"]
                 for choice in chunk.get("choices") or []:
@@ -153,5 +156,9 @@ async def stream_chat(
         out.completion_tokens = (len("".join(answer)) + len(out.reasoning)) // 4
     if first is not None and out.completion_tokens:
         out.tokens_per_sec = round(out.completion_tokens / max(0.05, end - first), 1)
-    out.cost_usd = round((out.prompt_tokens * spec.price_in + out.completion_tokens * spec.price_out) / 1e6, 6)
+    price_in, price_out = spec.price_in, spec.price_out
+    if out.served_model and spec.served_prices:
+        served = out.served_model.rsplit("/", 1)[-1]
+        price_in, price_out = spec.served_prices.get(served, (price_in, price_out))
+    out.cost_usd = round((out.prompt_tokens * price_in + out.completion_tokens * price_out) / 1e6, 6)
     return out
