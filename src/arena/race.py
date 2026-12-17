@@ -170,22 +170,46 @@ async def race(
                 entry = Entry(completion)
                 await _emit(on_event, spec.label, "graded", entry)
                 return entry
-            starts[spec.label] = time.perf_counter()
-            await _emit(on_event, spec.label, "start", starts[spec.label])
+            async def attempt() -> Completion:
+                """One try. Gives up early if no token arrives within the first-token limit."""
+                starts[spec.label] = time.perf_counter()
+                await _emit(on_event, spec.label, "start", starts[spec.label])
+                first = asyncio.Event()
 
-            async def stream_cb(kind: str, text: str) -> None:
-                await _emit(on_event, spec.label, kind, text)
+                async def stream_cb(kind: str, text: str) -> None:
+                    first.set()
+                    await _emit(on_event, spec.label, kind, text)
 
-            completion = await stream_chat(
-                client,
-                cfg.provider_for(spec),
-                spec,
-                messages,
-                max_tokens=cfg.run.max_tokens,
-                temperature=cfg.run.temperature,
-                timeout_s=cfg.run.timeout_s,
-                on_event=stream_cb,
-            )
+                job = asyncio.create_task(stream_chat(
+                    client, cfg.provider_for(spec), spec, messages,
+                    max_tokens=cfg.run.max_tokens, temperature=cfg.run.temperature,
+                    timeout_s=cfg.run.timeout_s, on_event=stream_cb))
+                limit = spec.first_token_timeout_s or cfg.run.first_token_timeout_s
+                try:
+                    if limit:
+                        waiter = asyncio.create_task(first.wait())
+                        await asyncio.wait([job, waiter], timeout=limit, return_when=asyncio.FIRST_COMPLETED)
+                        waiter.cancel()
+                        if not job.done() and not first.is_set():
+                            job.cancel()
+                            await asyncio.gather(job, return_exceptions=True)
+                            return Completion(spec.label, spec.model, spec.provider,
+                                              total_s=round(time.perf_counter() - starts[spec.label], 2),
+                                              error=f"no first token after {limit:g}s")
+                    return await job
+                finally:
+                    job.cancel()  # only matters when Stop cancels us mid-try
+
+            completion = await attempt()
+            # One retry for a try that failed (an HTTP or network error, or stuck before its first token).
+            # Running out of tokens isn't a failure: at temperature 0 it would just happen again.
+            if completion.error:
+                first_error = completion.error
+                await _emit(on_event, spec.label, "retry", first_error)
+                completion = await attempt()
+                completion.retried = first_error
+                if completion.error:
+                    completion.error = f"{completion.error} (failed twice; first try: {first_error})"
             completion.load_s = loads.get(spec.label)
             await _emit(on_event, spec.label, "done", completion)
             entry = Entry(completion)

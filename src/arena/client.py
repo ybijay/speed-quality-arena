@@ -45,6 +45,7 @@ class Completion:
     skipped: bool = False  # not run: the prompt doesn't fit the model's context window
     truncated: bool = False  # the server stopped at max_tokens ("length"), often mid-reasoning
     error: str | None = None
+    retried: str = ""  # the first try failed with this, and this is the second try
 
     def to_dict(self) -> dict:
         return asdict(self)

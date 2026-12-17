@@ -152,6 +152,7 @@
   #matrix td small { color: var(--text-tertiary); margin-left: 4px; }
   #matrix tr.current td { background: var(--surface-2); }
   #matrix tr.left-out td:first-child { color: var(--text-tertiary); }
+  #matrix .cell-error { color: var(--critical); }
   #matrix td.top { font-weight: 700; }
   .seg.suite { border-style: dashed; }
   .check .ok { color: var(--good); }
@@ -188,7 +189,7 @@
       <table id="matrix" aria-label="Quality per test and model">
         <thead></thead><tbody></tbody>
       </table>
-      <div class="footnote">Quality per test (time in grey). <i>skip</i> = the prompt doesn't fit that model's context window; tests anyone skipped or failed are left out of the averages. ⚠ = ran out of tokens.</div>
+      <div class="footnote">Quality per test (time in grey). Each model's average covers the tests it answered. <i>skip</i> = the prompt doesn't fit that model's context window; <span style="color:var(--critical)">error</span> = failed even after one retry (tap it for why); both are left out of that model's average only. ⚠ = ran out of tokens: counted, as the score it got. ↻ = the first try failed and this is the retry.</div>
     </div>
   </section>
 
@@ -212,7 +213,7 @@
       </div>
       <div class="panel">
         <table id="board" aria-label="Scoreboard">
-          <thead><tr><th>Model</th><th>Quality</th><th>TTFT</th><th>tok/s</th><th>Total</th><th>Cost</th></tr></thead>
+          <thead><tr><th>Model</th><th>Quality</th><th>TTFT</th><th>tok/s</th><th id="board-time">Total</th><th>Cost</th></tr></thead>
           <tbody></tbody>
         </table>
         <div class="footnote" id="board-note">Quality = half rubric checks, half open-model judge. Click a row for the checks and the answer. ~ = token count estimated.</div>
@@ -379,8 +380,16 @@ function attachRaceHandlers(src, on) {
     L.served.textContent = error ? `model load failed: ${error.slice(0, 80)}`
                                  : `model load ${fmt(load_s, 1, "s")}, not counted in the race`;
   });
+  on("retry", ({ label, reason }) => {
+    const L = state.lanes[label];
+    L.stream.replaceChildren(); L.kind = null; L.chars = 0; L.first = null;
+    for (const m of L.metrics) m.textContent = "–";
+    L.served.textContent = `first try failed (${reason.slice(0, 70)}), retrying once`;
+    L.retrying = true;
+  });
   on("start", ({ label }) => {
-    const L = state.lanes[label]; L.start = performance.now(); L.status.textContent = "sending prompt…";
+    const L = state.lanes[label]; L.start = performance.now();
+    L.status.textContent = L.retrying ? "retrying: sending prompt…" : "sending prompt…";
   });
   on("delta", ({ label, kind, text }) => {
     const L = state.lanes[label];
@@ -553,33 +562,46 @@ function fillMatrixRow(test) {
     cell.className = "";
     if (!e) { cell.textContent = "–"; return; }
     if (e.skipped) { cell.replaceChildren(el("i", { class: "muted", text: "skip" })); cell.title = e.error; return; }
-    if (e.error) { cell.replaceChildren(el("span", { class: "muted", text: "error" })); cell.title = e.error; return; }
-    cell.replaceChildren((label === test.best ? "★ " : "") + fmt(e.quality, 0) + (e.truncated ? " ⚠" : ""),
+    if (e.error) {
+      const why = popNum("error", () => [el("h4", { text: `${label}: error` }), el("p", { text: e.error }),
+                                         el("p", { text: "Not counted in this model's averages. Other models keep this test." })]);
+      why.classList.add("cell-error");
+      cell.replaceChildren(why); cell.title = ""; return;
+    }
+    cell.replaceChildren((label === test.best ? "★ " : "") + fmt(e.quality, 0) + (e.truncated ? " ⚠" : "") + (e.retried ? " ↻" : ""),
                          el("small", { text: fmt(e.total_s, 0, "s") }));
     cell.classList.toggle("top", e.quality === top);
-    cell.title = `quality ${fmt(e.quality, 0)} · ${fmt(e.total_s, 1, "s")} · first token ${fmt(e.ttft_s, 2, "s")} · $${(e.cost_usd || 0).toFixed(4)}`;
+    cell.title = `quality ${fmt(e.quality, 0)} · ${fmt(e.total_s, 1, "s")} · first token ${fmt(e.ttft_s, 2, "s")} · $${(e.cost_usd || 0).toFixed(4)}`
+                 + (e.truncated ? " · ran out of tokens, so this answer scored what it got (often 0)" : "")
+                 + (e.retried ? ` · first try failed (${e.retried}), this is the retry` : "");
   });
 }
 
 function showSuite(data) {
   $("#suite").hidden = false;
-  $("#suite-title").textContent = `${data.title}: averages use the ${data.common.length} tests every model answered`;
+  state.timeLabel = data.totals.length && data.totals[0].mean_s !== undefined ? "average time per test (faster ←)" : null;
+  const perModel = data.totals.length && data.totals[0].mean_s !== undefined;  // suites saved before this kept a common set
+  $("#suite-title").textContent = perModel ? `${data.title}: each model averaged over the tests it answered`
+                                           : `${data.title}: averages use the ${data.common.length} tests every model answered`;
   const stopped = data.stopped
     ? ["Suite stopped", `Stopped after ${data.tests.length} of ${data.planned || "?"} tests. The test that was running `
        + "is left out; averages and the best pick cover only the finished tests."]
     : null;
   buildMatrix(data.tests.map((t) => ({ key: t.key, title: t.title })), data.models);
   for (const t of data.tests) fillMatrixRow(t);
-  for (const row of document.querySelectorAll("#matrix tbody tr")) row.classList.toggle("left-out", !data.common.includes(row.dataset.key));
+  if (!perModel) for (const row of document.querySelectorAll("#matrix tbody tr")) row.classList.toggle("left-out", !data.common.includes(row.dataset.key));
   // Per-model totals drive the same best-pick card, chart and scoreboard as a single race.
   const entries = data.totals.map((t) => ({
     suite: t, quality: t.quality, auto_score: null, judge_score: null, judge_reason: "", checks: [],
-    completion: { label: t.label, model: t.label, total_s: t.total_s, ttft_s: t.ttft_median_s, tokens_per_sec: t.tps_median,
-                  cost_usd: t.cost_usd, truncated: false, tokens_estimated: false, answer: "",
-                  error: t.quality === null ? "answered none of the common tests" : null },
+    completion: { label: t.label, model: t.label, total_s: perModel ? t.mean_s : t.total_s, ttft_s: t.ttft_median_s,
+                  tokens_per_sec: t.tps_median, cost_usd: t.cost_usd, truncated: false, tokens_estimated: false, answer: "",
+                  error: t.quality === null ? (perModel ? "answered no tests" : "answered none of the common tests") : null },
   }));
   showResults(data.best, entries, stopped);
-  $("#board-note").textContent = "Suite totals: quality is the average, Total the sum of times, TTFT and tok/s the medians, over the tests every model answered. Cost covers every test the model ran.";
+  $("#board-time").textContent = perModel ? "Time/test" : "Total";
+  $("#board-note").textContent = perModel
+    ? "Suite totals over the tests each model answered: quality is the average (running out of tokens counts as the score it got), Time/test the average time per test, TTFT and tok/s the medians. Errors and skips are left out and listed by the model's name. Cost covers every test the model ran."
+    : "Suite totals: quality is the average, Total the sum of times, TTFT and tok/s the medians, over the tests every model answered. Cost covers every test the model ran.";
 }
 
 const ordinal = (n) => ["1st", "2nd", "3rd"][n - 1] || `${n}th`;
@@ -708,7 +730,7 @@ function explainJudge(e) {
 function explainSuiteQuality(e) {
   const t = e.suite;
   return [el("h4", { text: `Average quality ${n1(e.quality)}` }),
-          el("p", { text: `The mean of this model's quality over the ${t.tests_scored} tests every model answered. `
+          el("p", { text: `The mean of this model's quality over the ${t.tests_scored} tests ${t.mean_s !== undefined ? "it answered (running out of tokens counts as the score it got; errors and skips are left out)" : "every model answered"}. `
                           + "Each test's quality is half rubric, half judge (rubric alone where there's no judge). "
                           + "The matrix above has each test's score; hover a cell for its time and cost." })];
 }
@@ -731,7 +753,9 @@ function finish(best, entries, stopped = false) {
     L.lane.classList.toggle("loser", ranked.length > 1 && label === ranked[ranked.length - 1]);
     if (label === best) { L.place.textContent += " · ★ best pick"; L.place.title = BEST_PICK_RULE; }
   }
+  state.timeLabel = null;
   showResults(best, entries, stopped ? raceStopNote(entries) : null);
+  $("#board-time").textContent = "Total";
   $("#board-note").textContent = RACE_NOTE;
 }
 
@@ -770,7 +794,9 @@ function showResults(best, entries, stopped = null) {
     const fastest = [...ok].sort((x, y) => x.completion.total_s - y.completion.total_s)[0];
     const topModel = ok.find((e) => e.quality === top);
     let why = b.suite
-      ? `Average quality ${fmt(b.quality, 0)} over ${b.suite.tests_scored} tests, ${fmt(b.completion.total_s, 0, "s")} in all, for $${b.completion.cost_usd.toFixed(3)}.`
+      ? (b.suite.mean_s !== undefined
+         ? `Average quality ${fmt(b.quality, 0)} over ${b.suite.tests_scored} tests, ${fmt(b.suite.mean_s, 1, "s")} a test on average, for $${b.completion.cost_usd.toFixed(3)} in all.`
+         : `Average quality ${fmt(b.quality, 0)} over ${b.suite.tests_scored} tests, ${fmt(b.completion.total_s, 0, "s")} in all, for $${b.completion.cost_usd.toFixed(3)}.`)
       : `Quality ${fmt(b.quality, 0)} in ${fmt(b.completion.total_s, 1, "s")} for $${b.completion.cost_usd.toFixed(4)}.`;
     if (topModel.completion.label !== best) {
       const x = topModel.completion.total_s / Math.max(0.01, b.completion.total_s);
@@ -790,6 +816,17 @@ function showResults(best, entries, stopped = null) {
   drawBoard(entries, best);
 }
 
+// "(12 of 14 tests: 2 errors; ran out of tokens on 1)" when a suite average doesn't cover every test.
+function suiteCoverage(t) {
+  const notes = [];
+  if (t.tests_failed) notes.push(`${t.tests_failed} error${t.tests_failed > 1 ? "s" : ""}`);
+  if (t.tests_skipped) notes.push(`${t.tests_skipped} skipped`);
+  if (t.truncated) notes.push(`ran out of tokens on ${t.truncated}`);
+  const all = t.tests_scored + (t.tests_failed || 0) + (t.tests_skipped || 0);
+  const count = t.tests_failed || t.tests_skipped ? `${t.tests_scored} of ${all} tests` : "";
+  return count || notes.length ? ` (${[count, ...notes].filter(Boolean).join("; ")})` : "";
+}
+
 function drawBoard(entries, best) {
   const body = $("#board tbody");
   body.replaceChildren();
@@ -798,7 +835,9 @@ function drawBoard(entries, best) {
     const c = e.completion;
     let name = c.label + (c.served_model && short(c.served_model) !== short(c.model) ? ` → ${short(c.served_model)}` : "")
                + (c.truncated ? " (ran out of tokens)" : "")
-               + (c.load_s > 1 ? ` (+${fmt(c.load_s, 0)}s model load, not counted)` : "");
+               + (c.load_s > 1 ? ` (+${fmt(c.load_s, 0)}s model load, not counted)` : "")
+               + (c.retried ? " (retried once)" : "")
+               + (e.suite && e.suite.mean_s !== undefined ? suiteCoverage(e.suite) : "");
     const first = el("td", {}, ...(c.label === best ? [el("span", { class: "star", text: "★ " })] : []), name);
     const row = el("tr", { class: "entry" }, first);
     if (c.error) {
@@ -875,7 +914,7 @@ function drawChart(entries, best) {
     svg.append(s("text", { x: x(t), y: y(qMin) + 20, "text-anchor": "middle" }, `${+t.toFixed(1)}s`));
   }
   svg.append(s("line", { x1: m.l, x2: W - m.r, y1: y(qMin), y2: y(qMin), stroke: "var(--text-tertiary)" }));
-  svg.append(s("text", { x: m.l + pw / 2, y: H - 6, "text-anchor": "middle" }, "total time (faster ←)"));
+  svg.append(s("text", { x: m.l + pw / 2, y: H - 6, "text-anchor": "middle" }, state.timeLabel || "total time (faster ←)"));
   svg.append(s("text", { x: 14, y: m.t + ph / 2, transform: `rotate(-90 14 ${m.t + ph / 2})`, "text-anchor": "middle" }, "quality"));
 
   // dots first, then labels placed where they hit no dot and no other label
@@ -950,7 +989,9 @@ $("#runs").onchange = async (ev) => {
     $("#race-title").hidden = false;
     $("#race-title").textContent = `Saved run: ${data.title} (${data.started_at.replace("T", " ")})`
                                    + (data.stopped ? " · stopped" : "");
+    state.timeLabel = null;
     showResults(data.best, data.entries, data.stopped ? raceStopNote(data.entries) : null);
+    $("#board-time").textContent = "Total";
     $("#board-note").textContent = RACE_NOTE;
   } catch (e) { $("#error").textContent = e.message; }
 };

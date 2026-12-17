@@ -41,6 +41,9 @@ class ModelSpec:
     # Tokens the model can take in; tests with longer prompts are skipped for it (and left out of
     # everyone's suite averages). Unset = big enough for anything (hosted models).
     context_window: int | None = None
+    # Longest wait for the first token before the try counts as stuck; None uses [run]'s. Local models
+    # reading a long prompt (48K tokens) can take a minute before they say anything.
+    first_token_timeout_s: float | None = None
     # Extra fields for this model's request body, e.g. { chat_template_kwargs = { enable_thinking = false } }
     extra_body: dict = field(default_factory=dict)
     # Fireworks' reasoning_effort for models that think: "low", "medium", "high", ... or a token cap.
@@ -56,7 +59,8 @@ class RunSettings:
     max_tokens: int = 32768
     temperature: float = 0.0
     timeout_s: float = 600.0
-    judge_timeout_s: float = 150.0  # longest the judge may take on one answer before it counts as failed
+    judge_timeout_s: float = 150.0
+    first_token_timeout_s: float = 60.0  # a racer silent this long is stuck: give up that try and retry once  # longest the judge may take on one answer before it counts as failed
     warmup: bool = True  # preload local models before the race starts
 
 

@@ -79,6 +79,7 @@ label = "Qwen4 35B-A3B (Blueboy, Strata)"
 provider = "strata"
 model = "qwen4-35b-a3b-q4_k_m"
 context_window = 65536   # Strata serves it at 64K, so it runs the 48K GenBench log too
+first_token_timeout_s = 300  # reading a 48K-token prompt on Blueboy takes about a minute
 # Qwen4 thinks before answering by default. To race it with thinking off, uncomment:
 # extra_body = { chat_template_kwargs = { enable_thinking = false } }
 
@@ -89,6 +90,7 @@ provider = "ollama"
 model = "qwen3.6:35b-a3b-coding-mtp-q4_K_M"
 enabled = false
 context_window = 32768   # Blueboy serves it at 32K; longer GenBench logs are skipped for it
+first_token_timeout_s = 300
 
 [judge]
 provider = "fireworks"
@@ -100,5 +102,6 @@ price_out = 4.40
 max_tokens = 32768   # reasoning models think before answering; too low and they stop mid-thought
 temperature = 0.0    # least randomness, so races repeat as closely as the models allow
 timeout_s = 600
+first_token_timeout_s = 60  # a racer that sends nothing for this long is stuck: that try is dropped, one retry
 judge_timeout_s = 150  # a judge still thinking after this gives up: "judge failed", rubric score kept
 warmup = true        # get local models ready before the race; load time is shown separately

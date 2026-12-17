@@ -75,6 +75,8 @@ class LiveBoard:
             assert isinstance(payload, Completion)
             self.done[label] = payload
             row["status"] = "[red]error[/]" if payload.error else "grading"
+        elif kind == "retry":
+            row["status"], row["chars"] = "[yellow]retrying[/]", 0
         elif kind == "judging":
             row["status"] = "judging"
         elif kind == "graded":

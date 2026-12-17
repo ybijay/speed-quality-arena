@@ -26,18 +26,27 @@ def entry(label, quality, total, error=None, cost=0.01):
             "skipped": error is not None, "error": error}
 
 
-def test_total_up_leaves_out_tests_a_model_skipped():
+def test_total_up_averages_each_model_over_the_tests_it_answered():
     tests = [
         {"key": "a", "entries": [entry("Fast", 90, 10), entry("Slow", 100, 50)]},
         {"key": "b", "entries": [entry("Fast", 80, 20), entry("Slow", 80, 40)]},
         {"key": "long", "entries": [entry("Fast", 0, 5, error="skipped: too long"), entry("Slow", 100, 90)]},
     ]
     common, totals, best = total_up(["Fast", "Slow"], tests)
-    assert common == ["a", "b"]
+    assert common == ["a", "b"]  # still reported: the tests everyone answered
     by = {t.label: t for t in totals}
-    assert by["Fast"].quality == 85.0 and by["Slow"].quality == 90.0
-    assert by["Slow"].total_s == 90.0 and by["Slow"].tests_answered == 3 and by["Fast"].tests_answered == 2
-    assert best == "Fast"  # 85 is within 90% of 90, and faster
+    assert by["Fast"].quality == 85.0 and by["Fast"].tests_scored == 2 and by["Fast"].tests_skipped == 1
+    assert by["Slow"].quality == 93.3 and by["Slow"].tests_scored == 3 and by["Slow"].mean_s == 60.0
+    assert best == "Fast"  # 85 is within 90% of 93.3, and 15s a test beats 60s
+
+
+def test_one_models_error_doesnt_drop_the_test_for_everyone():
+    tests = [{"key": k, "entries": [entry("A", 90, 10), entry("B", 70, 10)]} for k in "abc"]
+    tests.append({"key": "d", "entries": [entry("A", 100, 10), {**entry("B", None, 0, error="HTTP 500"), "skipped": False}]})
+    _, totals, _ = total_up(["A", "B"], tests)
+    by = {t.label: t for t in totals}
+    assert by["A"].tests_scored == 4 and by["A"].quality == 92.5
+    assert by["B"].tests_scored == 3 and by["B"].tests_failed == 1 and by["B"].tests_skipped == 0
 
 
 def answering_transport():
