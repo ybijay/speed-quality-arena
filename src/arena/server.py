@@ -48,6 +48,8 @@ def _failed(error: str) -> StreamingResponse:
 def _race_event(label: str, kind: str, payload: Any, at: float) -> str | None:
     if kind in ("start", "warmup"):
         return _sse(kind, {"label": label, "at": at})
+    if kind == "retry":
+        return _sse("retry", {"label": label, "at": at, "reason": payload})
     if kind == "judging":
         return _sse("judging", {"label": label, "at": at, "limit_s": payload})
     if kind == "warmed":

@@ -31,10 +31,13 @@ SuiteEvent = Callable[[str, object], Awaitable[None] | None]
 @dataclass
 class ModelTotals:
     label: str
-    tests_scored: int = 0  # tests in the common set
-    tests_answered: int = 0  # tests this model answered at all
-    quality: float | None = None  # mean quality over the common set
-    total_s: float = 0.0  # sum of total time over the common set
+    tests_scored: int = 0  # tests its averages use: the ones it answered (running out of tokens counts, as 0)
+    tests_answered: int = 0  # same as tests_scored; kept for saved runs
+    tests_failed: int = 0  # errors (after a retry), not counted
+    tests_skipped: int = 0  # prompt too long for its context window, not counted
+    quality: float | None = None  # mean quality over the tests it answered
+    mean_s: float | None = None  # mean time per answered test: comparable when models answered different counts
+    total_s: float = 0.0  # sum of time over the tests it answered
     median_s: float | None = None
     ttft_median_s: float | None = None
     tps_median: float | None = None
@@ -71,7 +74,7 @@ def _summary(result: RaceResult) -> dict:
             {"label": e.completion.label, "quality": e.quality, "auto_score": e.auto_score,
              "judge_score": e.judge_score, "ttft_s": e.completion.ttft_s, "total_s": e.completion.total_s,
              "tokens_per_sec": e.completion.tokens_per_sec, "cost_usd": e.completion.cost_usd,
-             "truncated": e.completion.truncated, "skipped": e.completion.skipped,
+             "truncated": e.completion.truncated, "skipped": e.completion.skipped, "retried": e.completion.retried,
              "error": e.completion.error}
             for e in result.entries
         ],
@@ -79,7 +82,12 @@ def _summary(result: RaceResult) -> dict:
 
 
 def total_up(labels: list[str], tests: list[dict]) -> tuple[list[str], list[ModelTotals], str | None]:
-    """Common test set, per-model totals over it, and the suite's best pick."""
+    """Per-model totals and the suite's best pick.
+
+    Each model is averaged over the tests it answered, so one model's error doesn't drop a test from
+    everyone's averages. Running out of tokens counts (as the 0 it scored); an error or a skip doesn't,
+    and the page shows how many tests each average covers. Speed is the mean time per test, so a model
+    with fewer tests isn't made to look faster. common still lists the tests every model answered."""
     def answered(entry: dict) -> bool:
         return not entry["error"] and entry["quality"] is not None
 
@@ -94,15 +102,17 @@ def total_up(labels: list[str], tests: list[dict]) -> tuple[list[str], list[Mode
     for label in labels:
         mine = [(t["key"], next(e for e in t["entries"] if e["label"] == label))
                 for t in tests if any(e["label"] == label for e in t["entries"])]
-        scored = [e for key, e in mine if key in common and answered(e)]
+        scored = [e for _, e in mine if answered(e)]
         tot = ModelTotals(label)
-        tot.tests_answered = sum(answered(e) for _, e in mine)
-        tot.tests_scored = len(scored)
+        tot.tests_answered = tot.tests_scored = len(scored)
+        tot.tests_skipped = sum(bool(e.get("skipped")) for _, e in mine)
+        tot.tests_failed = sum(bool(e["error"]) and not e.get("skipped") for _, e in mine)
         tot.cost_usd = round(sum(e["cost_usd"] or 0 for _, e in mine), 6)
         tot.truncated = sum(bool(e["truncated"]) for _, e in mine)
         if scored:
             tot.quality = round(statistics.mean(e["quality"] for e in scored), 1)
             tot.total_s = round(sum(e["total_s"] for e in scored), 1)
+            tot.mean_s = round(tot.total_s / len(scored), 1)
             tot.median_s = round(statistics.median(e["total_s"] for e in scored), 1)
             ttfts = [e["ttft_s"] for e in scored if e["ttft_s"] is not None]
             tot.ttft_median_s = round(statistics.median(ttfts), 2) if ttfts else None
@@ -112,7 +122,7 @@ def total_up(labels: list[str], tests: list[dict]) -> tuple[list[str], list[Mode
     best = None
     if scored and max(t.quality for t in scored) > 0:
         top = max(t.quality for t in scored)
-        best = min((t for t in scored if t.quality >= GOOD_ENOUGH * top), key=lambda t: t.total_s).label
+        best = min((t for t in scored if t.quality >= GOOD_ENOUGH * top), key=lambda t: t.mean_s).label
     return common, totals, best
 
 

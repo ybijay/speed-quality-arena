@@ -33,6 +33,7 @@ SPEEDS = {
 
 
 LOADED: list[bool] = []
+FLAKY: list[str] = []
 
 
 async def handler(request: httpx.Request) -> httpx.Response:
@@ -44,6 +45,9 @@ async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"done": True})
     body = json.loads(request.content)
     model = body["model"].rsplit("/", 1)[-1]
+    FLAKY.append(model)
+    if model == "minimax-m3" and FLAKY.count(model) % 4 == 1:  # every 4th MiniMax call fails, to show the retry
+        return httpx.Response(503, json={"error": "simulated overload"})
     if model not in SPEEDS:  # the judge
         good = "PgBouncer" in body["messages"][0]["content"]
         text = json.dumps({"score": 8.5 if good else 3, "reason": "simulated judge"})
