@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 
@@ -68,19 +69,31 @@ async def judge(client: httpx.AsyncClient, cfg: Config, task: Task, answer: str)
     prompt = JUDGE_PROMPT.format(
         prompt=task.prompt[:MAX_PROMPT_CHARS], goal=task.test.goal, answer=answer[:MAX_ANSWER_CHARS]
     )
-    # A judge reply can fail (a network error, or a thinking model that never gets to the JSON), and
-    # quality without the judge isn't comparable with the others, so try twice.
+    # The judge gets one deadline for the whole verdict. httpx's timeout only fires when the stream goes
+    # quiet, so a judge that keeps thinking (say, about a long answer) could otherwise run for many
+    # minutes and leave the card at "grading" with no end in sight.
+    deadline = cfg.run.judge_timeout_s
+    loop = asyncio.get_running_loop()
+    ends = loop.time() + deadline
     cost, problem = 0.0, ""
-    for _attempt in range(2):
-        result = await stream_chat(
-            client,
-            cfg.provider_for(cfg.judge),
-            cfg.judge,
-            [{"role": "user", "content": prompt}],
-            max_tokens=16384,
-            temperature=0.0,
-            timeout_s=cfg.run.timeout_s,
-        )
+    # A quick failure (a network error, or a reply without the JSON) is worth one more try; running out
+    # of time or tokens isn't, since at temperature 0 it would only happen again.
+    for attempt in range(2):
+        left = ends - loop.time()
+        if attempt and left < 5:  # too little time left for a retry to finish
+            break
+        try:
+            result = await asyncio.wait_for(stream_chat(
+                client,
+                cfg.provider_for(cfg.judge),
+                cfg.judge,
+                [{"role": "user", "content": prompt}],
+                max_tokens=16384,
+                temperature=0.0,
+                timeout_s=min(cfg.run.timeout_s, left),
+            ), timeout=left)
+        except asyncio.TimeoutError:
+            return Verdict(None, f"judge took longer than {deadline:g}s", cost)
         cost += result.cost_usd
         if result.error:
             problem = f"judge error: {result.error}"
@@ -88,5 +101,7 @@ async def judge(client: httpx.AsyncClient, cfg: Config, task: Task, answer: str)
         score, reason = parse_verdict(result.answer)
         if score is not None:
             return Verdict(score, reason, cost)
-        problem = reason + (" (judge ran out of tokens)" if result.truncated else "")
-    return Verdict(None, problem, cost)
+        problem = reason
+        if result.truncated:
+            return Verdict(None, problem + " (judge ran out of tokens)", cost)
+    return Verdict(None, problem or f"judge took longer than {deadline:g}s", cost)
