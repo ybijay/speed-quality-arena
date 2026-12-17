@@ -7,7 +7,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -36,7 +36,13 @@ class Entry:
     quality: float | None = None  # 0-100
     judge_cost_usd: float = 0.0
     checks: list[dict] = field(default_factory=list)
-    judge_retry_pending: bool = False  # the judge failed once; it gets one more try after everyone else
+    judge_retry_pending: bool = False
+    # How the rubric score was made, for the page's explanation: GenBench scores the accuracy and quality
+    # sections of the checklist separately, and the test says whether the rubric is their mean or one alone.
+    rubric_accuracy: float | None = None
+    rubric_quality: float | None = None
+    rubric_mode: str = ""
+    judged: bool = False  # the judge was asked (False: judging off, long-context test, or no answer)  # the judge failed once; it gets one more try after everyone else
 
 
 @dataclass
@@ -186,11 +192,13 @@ async def race(
             if not completion.error:
                 grade = auto_grade(task, completion.answer, folder / _slug(spec.label), completion.reasoning)
                 entry.auto_score, entry.checks = grade.score, grade.checks
+                entry.rubric_accuracy, entry.rubric_quality = grade.accuracy, grade.quality
+                entry.rubric_mode = task.test.rubric.category_score
                 # No answer (say, it ran out of tokens while still thinking) means nothing to judge; the
                 # card says why instead of showing a judge's 0 for an "empty answer".
                 if use_judge and task.judged and completion.answer.strip():
-                    rubric_only[spec.label] = Entry(completion, entry.auto_score, checks=entry.checks,
-                                                    quality=entry.auto_score, judge_reason="judge stopped")
+                    entry.judged = True
+                    rubric_only[spec.label] = replace(entry, quality=entry.auto_score, judge_reason="judge stopped")
                     await _emit(on_event, spec.label, "judging", cfg.run.judge_timeout_s)
                     verdict = await judge(client, cfg, task, completion.answer)
                     entry.judge_score, entry.judge_reason = verdict.score, verdict.reason

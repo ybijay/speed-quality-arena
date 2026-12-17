@@ -88,3 +88,13 @@ def test_stop_while_judging_keeps_the_rubric_score(tmp_path, monkeypatch):
     e = result.entries[0]
     assert result.stopped and not e.completion.error
     assert e.quality == e.auto_score and e.judge_reason == "judge stopped" and result.best == "A"
+
+
+def test_entries_record_how_the_rubric_was_made(tmp_path, monkeypatch):
+    monkeypatch.setattr(race_mod, "RUNS_DIR", tmp_path)
+    c = Config(cfg(1).providers, cfg(1).models, None, cfg(1).run)
+    result = asyncio.run(race(c, load_tasks()["summarizing"], c.models, use_judge=False,
+                              transport=httpx.MockTransport(handler)))
+    e = result.entries[0]
+    assert e.rubric_mode in ("mean", "accuracy", "quality") and e.rubric_accuracy is not None
+    assert not e.judged and e.quality == e.auto_score
