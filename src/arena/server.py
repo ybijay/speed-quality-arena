@@ -31,6 +31,17 @@ def _model_status(cfg: Config, spec) -> str:
     return "ready"
 
 
+def _sse(event: str, data: Any) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _failed(error: str) -> StreamingResponse:
+    async def one():
+        yield _sse("failed", {"error": error})
+
+    return StreamingResponse(one(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
 def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     """transport: only for tests, to answer model calls with a fake server."""
     app = FastAPI(title="Speed vs Quality Arena")
@@ -58,20 +69,25 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     @app.get("/api/race")
     async def run_race(
         task: str,
-        models: str = Query("", description="Comma-separated labels; empty = every enabled model"),
+        models: list[str] = Query([], description="Model labels, one parameter each; none = every enabled model"),
         judge: bool = True,
     ) -> StreamingResponse:
+        # A browser's EventSource can't read an error response's body, so problems with the request
+        # are sent as a "failed" event the page can show.
         try:
             cfg = load_config()
             all_tasks = load_tasks()
         except ConfigError as exc:
-            raise HTTPException(500, str(exc))
+            return _failed(str(exc))
         if task not in all_tasks:
-            raise HTTPException(404, f"unknown task '{task}'")
-        wanted = [m for m in models.split(",") if m.strip()]
+            return _failed(f"unknown task '{task}'")
+        wanted = [m for m in models if m.strip()]
         specs = [cfg.find(m) for m in wanted] if wanted else [s for s in cfg.models if s.enabled]
-        if not specs or any(s is None for s in specs):
-            raise HTTPException(400, "unknown or empty model list")
+        unknown = [m for m, s in zip(wanted, specs) if s is None]
+        if unknown:
+            return _failed("no model named " + ", ".join(repr(m) for m in unknown) + " in arena.toml")
+        if not specs:
+            return _failed("no models chosen")
 
         queue: asyncio.Queue[tuple[str, str, Any] | None] = asyncio.Queue()
 
@@ -86,9 +102,7 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
                 queue.put_nowait(None)
 
         async def stream():
-            def sse(event: str, data: Any) -> str:
-                return f"event: {event}\ndata: {json.dumps(data)}\n\n"
-
+            sse = _sse
             yield sse("begin", {"task": task, "models": [s.label for s in specs], "judge": judge})
             runner = asyncio.create_task(produce())
             loop = asyncio.get_running_loop()

@@ -36,7 +36,7 @@ def test_page_and_lists(client):
 
 
 def test_race_streams_events_and_saves_a_run(client):
-    r = client.get("/api/race", params={"task": "summarizing", "models": "GLM 5.3 Flash,MiniMax M3"})
+    r = client.get("/api/race", params={"task": "summarizing", "models": ["GLM 5.3 Flash", "MiniMax M3"]})
     assert r.status_code == 200
     evs = events(r.text)
     kinds = [k for k, _ in evs]
@@ -52,7 +52,26 @@ def test_race_streams_events_and_saves_a_run(client):
     assert len(saved["entries"]) == 2
 
 
-def test_bad_requests(client):
-    assert client.get("/api/race", params={"task": "nope"}).status_code == 404
-    assert client.get("/api/race", params={"task": "summarizing", "models": "Nobody"}).status_code == 400
+def test_model_label_with_a_comma(client, tmp_path, monkeypatch):
+    # The local Qwen's label, "Qwen3.6 35B-A3B (Blueboy, local)", once broke the model list.
+    import arena.server as server_mod
+    from arena.config import load_config as real_load
+
+    def load_with_comma():
+        cfg = real_load()
+        cfg.find("GLM 5.3 Flash").label = "GLM (fast, cheap)"
+        return cfg
+
+    monkeypatch.setattr(server_mod, "load_config", load_with_comma)
+    evs = events(client.get("/api/race", params={"task": "summarizing", "models": ["GLM (fast, cheap)"], "judge": "false"}).text)
+    assert [d["label"] for k, d in evs if k == "start"] == ["GLM (fast, cheap)"]
+    assert evs[-1][0] == "result"
+
+
+def test_bad_requests_come_back_as_failed_events(client):
+    for params in ({"task": "nope"}, {"task": "summarizing", "models": ["Nobody"]}):
+        r = client.get("/api/race", params=params)
+        assert r.status_code == 200
+        (kind, data), = events(r.text)
+        assert kind == "failed" and data["error"]
     assert client.get("/api/runs/..").status_code == 404
