@@ -146,5 +146,26 @@ def run_race(
     console.print(f"Saved to {result.folder}")
 
 
+@app.command("web")
+def web(
+    port: int = typer.Option(8000, help="Port to listen on"),
+    host: str = typer.Option("127.0.0.1", help="Use 0.0.0.0 to let other machines on your network open it"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the page in your browser"),
+) -> None:
+    """Serve the arena's web page."""
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from arena.server import create_app
+
+    url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}"
+    console.print(f"Arena running at [bold]{url}[/]  (Ctrl+C to stop)")
+    if open_browser:
+        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
+
+
 if __name__ == "__main__":
     app()

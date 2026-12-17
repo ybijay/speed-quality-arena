@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speed vs Quality Arena</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f6f6f4;
+    --surface-1: #ffffff;
+    --surface-2: #f0f0ed;
+    --border: #e2e2de;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --text-tertiary: #8a8a8a;
+    --accent: #257de0;      /* series slot 1: every model's dot */
+    --best: #f47230;        /* series slot 2: the best pick */
+    --good-band: rgba(0, 184, 148, 0.10);
+    --good: #008a17;
+    --critical: #d63031;
+    --grid: #ececea;
+    --mono: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg: #121212;
+      --surface-1: #191919;
+      --surface-2: #222222;
+      --border: #2e2e2e;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --text-tertiary: #7a7a7a;
+      --accent: #338ced;
+      --best: #e76624;
+      --good-band: rgba(0, 168, 136, 0.13);
+      --good: #0aac23;
+      --critical: #eb6263;
+      --grid: #262626;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text-primary);
+         font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px 24px 64px; }
+  header h1 { margin: 0; font-size: 26px; letter-spacing: -0.01em; }
+  header p { margin: 4px 0 0; color: var(--text-secondary); }
+  .panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .controls { margin-top: 20px; display: grid; gap: 14px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .row > .label { width: 70px; color: var(--text-secondary); font-size: 13px; }
+  .seg, .chip { border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary);
+                border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 14px; cursor: pointer; }
+  .seg[aria-pressed="true"] { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); }
+  .chip { display: inline-flex; gap: 6px; align-items: center; }
+  .chip input { margin: 0; }
+  .chip.off { color: var(--text-tertiary); cursor: not-allowed; }
+  .chip small { color: var(--text-tertiary); }
+  button.go { background: var(--accent); color: #fff; border: 0; border-radius: 10px; padding: 10px 20px;
+              font: inherit; font-weight: 600; cursor: pointer; }
+  button.go:disabled { opacity: 0.5; cursor: progress; }
+  select { font: inherit; font-size: 14px; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border);
+           background: var(--surface-1); color: var(--text-primary); }
+  details.prompt { color: var(--text-secondary); font-size: 13px; }
+  details.prompt pre { white-space: pre-wrap; max-height: 260px; overflow: auto; background: var(--surface-2);
+                       padding: 10px; border-radius: 8px; font: 12px/1.45 var(--mono); color: var(--text-primary); }
+  .error-box { color: var(--critical); font-size: 14px; }
+
+  h2 { font-size: 17px; margin: 28px 0 10px; }
+  .lanes { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+  .lane { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+          display: flex; flex-direction: column; gap: 8px; min-height: 250px; position: relative; }
+  .lane.finished { border-color: var(--accent); }
+  .lane.is-best { border-color: var(--best); box-shadow: 0 0 0 1px var(--best); }
+  .lane.failed { border-color: var(--critical); }
+  .lane-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .lane-name { font-weight: 600; }
+  .lane-served { color: var(--text-secondary); font-size: 12px; }
+  .place { font: 600 12px var(--mono); color: var(--text-secondary); white-space: nowrap; }
+  .status { font-size: 12px; color: var(--text-secondary); }
+  .clock { font: 600 28px/1 var(--mono); font-variant-numeric: tabular-nums; }
+  .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .metric { background: var(--surface-2); border-radius: 8px; padding: 6px 8px; }
+  .metric b { display: block; font: 600 15px var(--mono); font-variant-numeric: tabular-nums; }
+  .metric span { font-size: 11px; color: var(--text-secondary); }
+  .stream { flex: 1; min-height: 110px; max-height: 170px; overflow: hidden; background: var(--surface-2);
+            border-radius: 8px; padding: 8px; font: 11.5px/1.4 var(--mono); white-space: pre-wrap;
+            word-break: break-word; display: flex; flex-direction: column; justify-content: flex-end; }
+  .stream .think { color: var(--text-tertiary); font-style: italic; }
+  .lane-score { font-size: 13px; color: var(--text-secondary); }
+  .lane-score b { color: var(--text-primary); }
+
+  .results { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+  @media (max-width: 900px) { .results { grid-template-columns: 1fr; } }
+  .hero { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+  .hero .big { font-size: 22px; font-weight: 700; }
+  .hero .why { color: var(--text-secondary); font-size: 14px; }
+  .star { color: var(--best); }
+  svg text { fill: var(--text-secondary); font-size: 12px; }
+  svg .dot-label { fill: var(--text-primary); font-size: 12px; }
+  .tooltip { position: fixed; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+             border-radius: 8px; padding: 8px 10px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.15);
+             display: none; z-index: 10; min-width: 180px; }
+  .tooltip b { display: block; margin-bottom: 4px; }
+  .tooltip div { display: flex; justify-content: space-between; gap: 16px; color: var(--text-secondary); }
+  .tooltip div span:last-child { color: var(--text-primary); font-family: var(--mono); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
+  tr.entry { cursor: pointer; }
+  tr.entry:hover td { background: var(--surface-2); }
+  tr.detail td { text-align: left; background: var(--surface-2); font-size: 13px; }
+  tr.detail pre { white-space: pre-wrap; max-height: 300px; overflow: auto; font: 12px/1.45 var(--mono); margin: 8px 0 0; }
+  .check { display: flex; gap: 6px; }
+  .check .ok { color: var(--good); }
+  .check .miss { color: var(--critical); }
+  .muted { color: var(--text-secondary); }
+  .footnote { color: var(--text-tertiary); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Speed vs Quality Arena</h1>
+    <p>Leaderboards say which model is smartest. This shows which open model is good enough for <em>your</em> task, and how fast and cheap it is.</p>
+  </header>
+
+  <section class="panel controls" aria-label="Race setup">
+    <div class="row"><span class="label">Task</span><div class="row" id="tasks" role="group"></div></div>
+    <div class="row"><span class="label">Models</span><div class="row" id="models"></div></div>
+    <div class="row">
+      <span class="label"></span>
+      <button class="go" id="go">Start race</button>
+      <label class="chip"><input type="checkbox" id="judge" checked> Judge with an open model</label>
+      <span style="flex:1"></span>
+      <label class="muted" style="font-size:13px">Past runs <select id="runs"><option value="">Choose…</option></select></label>
+    </div>
+    <details class="prompt"><summary>Prompt every model gets</summary><pre id="prompt"></pre></details>
+    <div class="error-box" id="error" role="alert"></div>
+  </section>
+
+  <h2 id="race-title" hidden>Race</h2>
+  <section class="lanes" id="lanes" aria-live="polite"></section>
+
+  <section id="results" hidden>
+    <h2>Results</h2>
+    <div class="panel hero" id="hero"></div>
+    <div class="results">
+      <div class="panel">
+        <div class="muted" style="font-size:13px;margin-bottom:4px">Quality against total time. Up and to the left is better; the shaded band is within 90% of the top score.</div>
+        <div id="chart"></div>
+      </div>
+      <div class="panel">
+        <table id="board" aria-label="Scoreboard">
+          <thead><tr><th>Model</th><th>Quality</th><th>TTFT</th><th>tok/s</th><th>Total</th><th>Cost</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="footnote">Quality = half rubric checks, half open-model judge. Click a row for the checks and the answer. ~ = token count estimated.</div>
+      </div>
+    </div>
+  </section>
+  <div class="tooltip" id="tip"></div>
+</main>
+
+<script>
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, attrs = {}, ...kids) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v; else if (k === "text") node.textContent = v; else node.setAttribute(k, v);
+  }
+  for (const kid of kids) node.append(kid);
+  return node;
+};
+const fmt = (v, digits = 2, unit = "") => (v === null || v === undefined) ? "–" : `${Number(v).toFixed(digits)}${unit}`;
+const short = (m) => (m || "").split("/").pop();
+
+const state = { tasks: [], models: [], task: null, lanes: {}, entries: {}, source: null, finishOrder: 0 };
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status} ${await r.text()}`);
+  return r.json();
+}
+
+async function init() {
+  try {
+    [state.tasks, state.models] = await Promise.all([getJSON("/api/tasks"), getJSON("/api/models")]);
+  } catch (e) { $("#error").textContent = e.message; return; }
+  const tasksBox = $("#tasks");
+  for (const t of state.tasks) {
+    const b = el("button", { class: "seg", "aria-pressed": "false", text: t.title });
+    b.onclick = () => pickTask(t.key);
+    b.dataset.key = t.key;
+    tasksBox.append(b);
+  }
+  pickTask(state.tasks[0]?.key);
+  const modelsBox = $("#models");
+  for (const m of state.models) {
+    const ready = m.status === "ready";
+    const box = el("input", { type: "checkbox", value: m.label });
+    box.checked = ready && m.enabled;
+    box.disabled = !ready;
+    const chip = el("label", { class: "chip" + (ready ? "" : " off"), title: m.model }, box, m.label);
+    if (!ready) chip.append(el("small", { text: `(${m.status})` }));
+    modelsBox.append(chip);
+  }
+  await loadRuns();
+}
+
+function pickTask(key) {
+  state.task = key;
+  for (const b of document.querySelectorAll("#tasks .seg")) b.setAttribute("aria-pressed", String(b.dataset.key === key));
+  $("#prompt").textContent = state.tasks.find((t) => t.key === key)?.prompt || "";
+}
+
+async function loadRuns() {
+  const select = $("#runs");
+  select.length = 1;
+  try {
+    for (const r of await getJSON("/api/runs")) {
+      select.append(el("option", { value: r.id, text: `${r.started_at.replace("T", " ")} · ${r.task} · ${r.models} models` }));
+    }
+  } catch { /* no runs yet */ }
+}
+
+// ------------------------------------------------------------------ race lanes
+
+function makeLane(label) {
+  const lane = el("article", { class: "lane" });
+  const name = el("div", {}, el("div", { class: "lane-name", text: label }), el("div", { class: "lane-served" }));
+  const head = el("div", { class: "lane-head" }, name, el("span", { class: "place" }));
+  const clock = el("div", { class: "clock", text: "0.0s" });
+  const status = el("div", { class: "status", text: "waiting" });
+  const metric = (title) => el("div", { class: "metric" }, el("b", { text: "–" }), el("span", { text: title }));
+  const metrics = el("div", { class: "metrics" }, metric("first token"), metric("tokens/sec"), metric("cost"));
+  const stream = el("div", { class: "stream" });
+  const score = el("div", { class: "lane-score" });
+  lane.append(head, el("div", { class: "row", style: "justify-content:space-between" }, clock, status), metrics, stream, score);
+  $("#lanes").append(lane);
+  return { lane, clock, status, metrics: metrics.querySelectorAll("b"), stream, score,
+           served: name.querySelector(".lane-served"), place: head.querySelector(".place"),
+           start: null, first: null, chars: 0, done: false, text: "", kind: null };
+}
+
+function appendText(L, kind, text) {
+  L.chars += text.length;
+  if (L.kind !== kind) {
+    L.kind = kind;
+    L.stream.append(el("span", { class: kind === "reasoning" ? "think" : "" }));
+  }
+  L.stream.lastChild.textContent += text;
+  // keep the DOM small: drop old spans once the box holds plenty
+  while (L.stream.textContent.length > 2400 && L.stream.childNodes.length > 1) L.stream.firstChild.remove();
+  const last = L.stream.lastChild;
+  if (last.textContent.length > 2400) last.textContent = last.textContent.slice(-1800);
+}
+
+let ticker = null;
+function tick() {
+  const now = performance.now();
+  for (const L of Object.values(state.lanes)) {
+    if (L.start === null || L.done) continue;
+    const secs = (now - L.start) / 1000;
+    L.clock.textContent = `${secs.toFixed(1)}s`;
+    if (L.first !== null && L.chars) {
+      const rate = (L.chars / 4) / Math.max(0.05, (now - L.first) / 1000);
+      L.metrics[1].textContent = `~${rate.toFixed(0)}`;
+    }
+  }
+}
+
+function startRace() {
+  if (state.source) state.source.close();
+  const chosen = [...document.querySelectorAll("#models input:checked")].map((i) => i.value);
+  $("#error").textContent = "";
+  if (!state.task) return;
+  if (!chosen.length) { $("#error").textContent = "Pick at least one model that is ready."; return; }
+  $("#lanes").replaceChildren();
+  $("#results").hidden = true;
+  $("#race-title").hidden = false;
+  $("#race-title").textContent = `Race: ${state.tasks.find((t) => t.key === state.task).title}`;
+  state.lanes = {}; state.entries = {}; state.finishOrder = 0;
+  for (const label of chosen) state.lanes[label] = makeLane(label);
+  $("#go").disabled = true;
+  clearInterval(ticker); ticker = setInterval(tick, 100);
+
+  const params = new URLSearchParams({ task: state.task, models: chosen.join(","), judge: $("#judge").checked });
+  const src = new EventSource(`/api/race?${params}`);
+  state.source = src;
+  const on = (name, fn) => src.addEventListener(name, (e) => fn(JSON.parse(e.data)));
+
+  on("start", ({ label }) => {
+    const L = state.lanes[label]; L.start = performance.now(); L.status.textContent = "sending prompt…";
+  });
+  on("delta", ({ label, kind, text }) => {
+    const L = state.lanes[label];
+    if (L.first === null) { L.first = performance.now(); L.metrics[0].textContent = fmt((L.first - L.start) / 1000, 2, "s"); }
+    L.status.textContent = kind === "reasoning" ? "thinking…" : "answering…";
+    appendText(L, kind, text);
+  });
+  on("done", ({ label, completion: c }) => {
+    const L = state.lanes[label];
+    L.done = true;
+    L.clock.textContent = fmt(c.total_s, 1, "s");
+    if (c.served_model && short(c.served_model) !== short(c.model)) L.served.textContent = `→ ${short(c.served_model)}`;
+    if (c.error) {
+      L.lane.classList.add("failed"); L.status.textContent = "failed"; L.score.textContent = c.error;
+      return;
+    }
+    state.finishOrder += 1;
+    L.place.textContent = ["1st", "2nd", "3rd"][state.finishOrder - 1] || `${state.finishOrder}th`;
+    L.lane.classList.add("finished");
+    L.status.textContent = "grading…";
+    L.metrics[0].textContent = fmt(c.ttft_s, 2, "s");
+    L.metrics[1].textContent = fmt(c.tokens_per_sec, 0) + (c.tokens_estimated ? "~" : "");
+    L.metrics[2].textContent = `$${c.cost_usd.toFixed(4)}`;
+  });
+  on("graded", ({ label, entry }) => {
+    state.entries[label] = entry;
+    const L = state.lanes[label];
+    if (entry.completion.error) return;
+    L.status.textContent = "done";
+    L.score.replaceChildren("Quality ", el("b", { text: fmt(entry.quality, 0) }),
+      ` · rubric ${fmt(entry.auto_score, 0)}` + (entry.judge_score !== null ? ` · judge ${fmt(entry.judge_score, 1)}/10` : ""));
+  });
+  on("result", (result) => {
+    finish(result.best, Object.values(state.entries));
+    loadRuns();
+  });
+  on("failed", ({ error }) => { $("#error").textContent = `Race failed: ${error}`; });
+  src.onerror = () => {
+    if (src.readyState === EventSource.CLOSED || state.source !== src) return;
+    src.close();
+    if (!$("#results").hidden) return;
+    $("#error").textContent ||= "Lost the connection to the arena server.";
+    $("#go").disabled = false; clearInterval(ticker);
+  };
+  src.addEventListener("result", () => src.close());
+}
+
+function finish(best, entries) {
+  $("#go").disabled = false;
+  clearInterval(ticker);
+  if (state.source) { state.source.close(); state.source = null; }
+  for (const [label, L] of Object.entries(state.lanes)) L.lane.classList.toggle("is-best", label === best);
+  showResults(best, entries);
+}
+
+// ------------------------------------------------------------------ results
+
+function showResults(best, entries) {
+  $("#results").hidden = false;
+  const ok = entries.filter((e) => !e.completion.error && e.quality !== null);
+  const hero = $("#hero");
+  const b = ok.find((e) => e.completion.label === best);
+  if (b) {
+    const top = Math.max(...ok.map((e) => e.quality));
+    const fastest = [...ok].sort((x, y) => x.completion.total_s - y.completion.total_s)[0];
+    const topModel = ok.find((e) => e.quality === top);
+    let why = `Quality ${fmt(b.quality, 0)} in ${fmt(b.completion.total_s, 1, "s")} for $${b.completion.cost_usd.toFixed(4)}.`;
+    if (topModel.completion.label !== best) {
+      const x = topModel.completion.total_s / Math.max(0.01, b.completion.total_s);
+      why += ` The top scorer (${topModel.completion.label}, ${fmt(top, 0)}) took ${x.toFixed(1)}× as long.`;
+    } else if (fastest.completion.label !== best) {
+      why += ` ${fastest.completion.label} was faster but scored ${fmt(fastest.quality, 0)}.`;
+    } else {
+      why += " It was both the fastest and the best.";
+    }
+    hero.replaceChildren(el("div", { class: "big" }, el("span", { class: "star", text: "★ " }), `Best pick: ${best}`),
+                         el("div", { class: "why", text: why }));
+  } else {
+    hero.replaceChildren(el("div", { class: "why", text: "No model produced a gradable answer." }));
+  }
+  drawChart(ok, best);
+  drawBoard(entries, best);
+}
+
+function drawBoard(entries, best) {
+  const body = $("#board tbody");
+  body.replaceChildren();
+  const sorted = [...entries].sort((a, b) => (b.quality ?? -1) - (a.quality ?? -1));
+  for (const e of sorted) {
+    const c = e.completion;
+    let name = c.label + (c.served_model && short(c.served_model) !== short(c.model) ? ` → ${short(c.served_model)}` : "");
+    const first = el("td", {}, ...(c.label === best ? [el("span", { class: "star", text: "★ " })] : []), name);
+    const row = el("tr", { class: "entry" }, first);
+    if (c.error) {
+      row.append(el("td", { colspan: "5", class: "muted", text: c.error.slice(0, 80) }));
+    } else {
+      for (const v of [fmt(e.quality, 0), fmt(c.ttft_s, 2, "s"), fmt(c.tokens_per_sec, 0) + (c.tokens_estimated ? "~" : ""),
+                       fmt(c.total_s, 1, "s"), `$${c.cost_usd.toFixed(4)}`]) row.append(el("td", { text: v }));
+    }
+    const detail = el("tr", { class: "detail", hidden: "" });
+    const cell = el("td", { colspan: "6" });
+    if (!c.error) {
+      cell.append(el("div", { text: `Rubric ${fmt(e.auto_score, 0)}/100 · Judge ${e.judge_score === null ? "–" : fmt(e.judge_score, 1) + "/10"}` +
+                               (e.judge_reason ? ` · "${e.judge_reason}"` : "") }));
+      for (const ch of e.checks || []) {
+        cell.append(el("div", { class: "check" }, el("span", { class: ch.met ? "ok" : "miss", text: ch.met ? "✓" : "✗" }),
+                       `${ch.expect} (${fmt(ch.points, 0)}/${fmt(ch.max, 0)})`));
+      }
+      cell.append(el("pre", { text: c.answer }));
+    }
+    detail.append(cell);
+    row.onclick = () => detail.toggleAttribute("hidden");
+    body.append(row, detail);
+  }
+}
+
+function drawChart(entries, best) {
+  const box = $("#chart");
+  box.replaceChildren();
+  if (!entries.length) return;
+  const W = 560, H = 360, m = { l: 48, r: 24, t: 16, b: 44 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const maxT = Math.max(...entries.map((e) => e.completion.total_s)) * 1.12 || 1;
+  const x = (t) => m.l + (t / maxT) * pw;
+  const y = (q) => m.t + ph - (q / 100) * ph;
+  const NS = "http://www.w3.org/2000/svg";
+  const s = (tag, attrs, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
+  const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
+                         "aria-label": "Scatter chart of quality against total time; the scoreboard beside it has the same numbers" });
+  // good-enough band
+  const top = Math.max(...entries.map((e) => e.quality));
+  if (top > 0) {
+    svg.append(s("rect", { x: m.l, y: y(100), width: pw, height: y(0.9 * top) - y(100), fill: "var(--good-band)" }));
+    svg.append(s("text", { x: m.l + 6, y: y(100) + 14 }, "good enough: within 90% of the top score"));
+  }
+  // grid + axes
+  for (const q of [0, 25, 50, 75, 100]) {
+    svg.append(s("line", { x1: m.l, x2: W - m.r, y1: y(q), y2: y(q), stroke: "var(--grid)" }));
+    svg.append(s("text", { x: m.l - 8, y: y(q) + 4, "text-anchor": "end" }, q));
+  }
+  const step = niceStep(maxT);
+  for (let t = 0; t <= maxT; t += step) {
+    svg.append(s("text", { x: x(t), y: H - m.b + 18, "text-anchor": "middle" }, `${+t.toFixed(1)}s`));
+  }
+  svg.append(s("line", { x1: m.l, x2: W - m.r, y1: y(0), y2: y(0), stroke: "var(--text-tertiary)" }));
+  svg.append(s("text", { x: m.l + pw / 2, y: H - 6, "text-anchor": "middle" }, "total time (faster ←)"));
+  svg.append(s("text", { x: 12, y: m.t + ph / 2, transform: `rotate(-90 12 ${m.t + ph / 2})`, "text-anchor": "middle" }, "quality"));
+
+  // dots first, then labels placed where they hit no dot and no other label
+  const pts = entries.map((e) => ({ e, cx: x(e.completion.total_s), cy: y(e.quality), best: e.completion.label === best }));
+  const dots = s("g", {}), labels = s("g", {});
+  const boxes = pts.map((p) => ({ x0: p.cx - 8, x1: p.cx + 8, y0: p.cy - 8, y1: p.cy + 8 }));
+  const hits = (b) => b.x0 < m.l || b.x1 > W - 2 || b.y0 < 2 || b.y1 > y(0) - 2 ||
+    boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+  for (const p of [...pts].sort((a, b) => b.best - a.best || b.e.quality - a.e.quality)) {
+    const c = p.e.completion;
+    const g = s("g", { tabindex: "0" });
+    g.append(s("circle", { cx: p.cx, cy: p.cy, r: 14, fill: "transparent" }));  // hit target
+    g.append(s("circle", { cx: p.cx, cy: p.cy, r: p.best ? 7 : 5, fill: p.best ? "var(--best)" : "var(--accent)",
+                           stroke: "var(--surface-1)", "stroke-width": 2 }));
+    g.addEventListener("mousemove", (ev) => showTip(ev, p.e)); g.addEventListener("focus", (ev) => showTip(ev, p.e, g));
+    g.addEventListener("mouseleave", hideTip); g.addEventListener("blur", hideTip);
+    dots.append(g);
+
+    const text = (p.best ? "★ " : "") + c.label;
+    const w = text.length * 6.8 + 4, h = 14;
+    const spots = [];
+    for (const dy of [0, -16, 16, -32, 32, -48, 48]) {
+      spots.push({ x0: p.cx + 10, y0: p.cy - h / 2 + dy, anchor: "start", tx: p.cx + 11 });
+      spots.push({ x0: p.cx - 10 - w, y0: p.cy - h / 2 + dy, anchor: "end", tx: p.cx - 11 });
+    }
+    let spot = spots.find((sp) => !hits({ x0: sp.x0, x1: sp.x0 + w, y0: sp.y0, y1: sp.y0 + h })) || spots[0];
+    boxes.push({ x0: spot.x0, x1: spot.x0 + w, y0: spot.y0, y1: spot.y0 + h });
+    const ty = spot.y0 + h - 3;
+    if (Math.abs(spot.y0 + h / 2 - p.cy) > 4) {  // leader line when the label moved off the dot's row
+      labels.append(s("line", { x1: p.cx + (spot.anchor === "start" ? 5 : -5), y1: p.cy, x2: spot.tx, y2: spot.y0 + h / 2,
+                                stroke: "var(--text-tertiary)", "stroke-width": 1 }));
+    }
+    labels.append(s("text", { x: spot.tx + (spot.anchor === "start" ? 2 : -2), y: ty, "text-anchor": spot.anchor,
+                              class: "dot-label", "font-weight": p.best ? 700 : 400 }, text));
+  }
+  svg.append(labels, dots);
+  box.append(svg);
+}
+
+function niceStep(max) {
+  const raw = max / 5, pow = 10 ** Math.floor(Math.log10(raw));
+  return [1, 2, 5, 10].map((k) => k * pow).find((v) => v >= raw);
+}
+
+function showTip(ev, e, anchor) {
+  const tip = $("#tip"), c = e.completion;
+  const row = (k, v) => el("div", {}, el("span", { text: k }), el("span", { text: v }));
+  tip.replaceChildren(el("b", { text: c.label }), row("quality", fmt(e.quality, 0)), row("total", fmt(c.total_s, 1, "s")),
+                      row("first token", fmt(c.ttft_s, 2, "s")), row("tokens/sec", fmt(c.tokens_per_sec, 0)),
+                      row("cost", `$${c.cost_usd.toFixed(4)}`));
+  const r = anchor ? anchor.getBoundingClientRect() : { left: ev.clientX, top: ev.clientY };
+  tip.style.display = "block";
+  tip.style.left = `${Math.min(window.innerWidth - 220, r.left + 14)}px`;
+  tip.style.top = `${r.top + 14}px`;
+}
+function hideTip() { $("#tip").style.display = "none"; }
+
+// ------------------------------------------------------------------ past runs
+
+$("#runs").onchange = async (ev) => {
+  if (!ev.target.value) return;
+  try {
+    const data = await getJSON(`/api/runs/${encodeURIComponent(ev.target.value)}`);
+    if (state.source) { state.source.close(); state.source = null; }
+    $("#lanes").replaceChildren(); state.lanes = {};
+    $("#race-title").hidden = false;
+    $("#race-title").textContent = `Saved run: ${data.title} (${data.started_at.replace("T", " ")})`;
+    showResults(data.best, data.entries);
+  } catch (e) { $("#error").textContent = e.message; }
+};
+
+$("#go").onclick = startRace;
+init();
+</script>
+</body>
+</html>
