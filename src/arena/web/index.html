@@ -289,7 +289,8 @@ function startRace() {
   $("#go").disabled = true;
   clearInterval(ticker); ticker = setInterval(tick, 100);
 
-  const params = new URLSearchParams({ task: state.task, models: chosen.join(","), judge: $("#judge").checked });
+  const params = new URLSearchParams({ task: state.task, judge: $("#judge").checked });
+  for (const label of chosen) params.append("models", label);  // labels may contain commas
   const src = new EventSource(`/api/race?${params}`);
   state.source = src;
   const on = (name, fn) => src.addEventListener(name, (e) => fn(JSON.parse(e.data)));
@@ -332,13 +333,18 @@ function startRace() {
     finish(result.best, Object.values(state.entries));
     loadRuns();
   });
-  on("failed", ({ error }) => { $("#error").textContent = `Race failed: ${error}`; });
-  src.onerror = () => {
-    if (src.readyState === EventSource.CLOSED || state.source !== src) return;
+  const stop = (message) => {
     src.close();
-    if (!$("#results").hidden) return;
-    $("#error").textContent ||= "Lost the connection to the arena server.";
+    if (state.source === src) state.source = null;
     $("#go").disabled = false; clearInterval(ticker);
+    if (message) $("#error").textContent = message;
+    for (const L of Object.values(state.lanes)) if (!L.done) L.status.textContent = "stopped";
+  };
+  on("failed", ({ error }) => stop(`Race failed: ${error}`));
+  src.onerror = () => {
+    // EventSource would quietly reconnect and start a second race; stop instead and say so.
+    if (state.source !== src || !$("#results").hidden) return;
+    stop($("#error").textContent || "Lost the connection to the arena server. Check the terminal running `arena web`.");
   };
   src.addEventListener("result", () => src.close());
 }
