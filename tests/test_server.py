@@ -104,3 +104,8 @@ def test_report_escapes_a_closing_script_tag_in_an_answer(tmp_path, monkeypatch)
     page = report_mod.build_report(folder.name)
     data_part = page.split("window.ARENA_REPORT = ", 1)[1].split(";</script>", 1)[0]
     assert "</script>" not in data_part and "long" not in data_part
+
+
+def test_page_has_the_router_check_panel(client):
+    page = client.get("/").text
+    assert 'id="router"' in page and "function routerCheck(" in page
