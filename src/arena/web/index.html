@@ -171,6 +171,8 @@
   #matrix .cell-error { color: var(--critical); }
   #matrix td.top { font-weight: 700; }
   .seg.suite { border-style: dashed; }
+  #router h3 { margin: 0 0 6px; font-size: 16px; }
+  #router .verdict { margin: 0 0 10px; font-size: 15px; }
   .check .ok { color: var(--good); }
   .check .miss { color: var(--critical); }
   .muted { color: var(--text-secondary); }
@@ -242,6 +244,7 @@
         </table>
         <div class="footnote" id="board-note">Quality = half rubric checks, half open-model judge. Click a row for the checks and the answer. ~ = token count estimated.</div>
       </div>
+      <div class="panel" id="router" hidden></div>
     </div>
   </section>
   <div class="tooltip" id="tip"></div>
@@ -693,6 +696,7 @@ function showSuite(data) {
                   error: t.quality === null ? (perModel ? "answered no tests" : "answered none of the common tests") : null },
   }));
   showResults(data.best, entries, stopped);
+  routerCheck(data);
   $("#board-time").textContent = perModel ? "Time/test" : "Total";
   $("#board-note").textContent = perModel
     ? "Suite totals over the tests each model answered: quality is the average (running out of tokens counts as the score it got), Time/test the average time per test, TTFT and tok/s the medians. Errors and skips are left out and listed by the model's name. Cost covers every test the model ran."
@@ -885,6 +889,7 @@ function bestPickRule(ok, top, suite) {
 // stopped: null, or [headline, detail] for a run that was stopped partway.
 function showResults(best, entries, stopped = null) {
   $("#results").hidden = false;
+  $("#router").hidden = true;  // suites fill it in after this
   const banner = $("#stopped");
   banner.hidden = !stopped;
   if (stopped) banner.replaceChildren(`■ ${stopped[0]}`, el("span", { text: stopped[1] }));
@@ -1073,6 +1078,87 @@ function showTip(ev, e, anchor) {
   tip.style.top = `${r.top + 14}px`;
 }
 function hideTip() { $("#tip").style.display = "none"; }
+
+// ------------------------------------------------------------------ router check (suites)
+
+// How much of the "perfect router" promise does a real router deliver on these tests? All maths on the
+// suite's saved per-test scores: no new calls. Routers (Nexus Auto) are never picked by the hindsight
+// router, only compared against it.
+const isRouter = (label) => /nexus auto/i.test(label);
+
+function routerCheck(data) {
+  const box = $("#router");
+  const answered = (e) => e && !e.error && e.quality !== null && e.quality !== undefined;
+  const router = data.models.find(isRouter);
+  const singles = data.models.filter((m) => !isRouter(m));
+  // The tests compared: those the real router answered (or all of them when there's no router).
+  const tests = data.tests.filter((t) => t.entries.some((e) => !isRouter(e.label) && answered(e))
+                                         && (!router || answered(t.entries.find((e) => e.label === router))));
+  if (!tests.length || !singles.length) { box.hidden = true; return; }
+  const sum = (rows) => ({
+    quality: rows.reduce((a, e) => a + e.quality, 0) / rows.length,
+    time: rows.reduce((a, e) => a + (e.total_s || 0), 0) / rows.length,
+    cost: rows.reduce((a, e) => a + (e.cost_usd || 0), 0),
+  });
+  // Best single model: highest average quality among the models that answered every compared test.
+  const full = singles.filter((m) => tests.every((t) => answered(t.entries.find((e) => e.label === m))));
+  const pool = full.length ? full : singles;
+  const single = pool.map((m) => ({ m, ...sum(tests.map((t) => t.entries.find((e) => e.label === m)).filter(answered)) }))
+                     .sort((a, b) => b.quality - a.quality || a.time - b.time)[0];
+  // Hindsight routers: per test, choose among the single models' actual results.
+  const pick = (choose) => tests.map((t) => choose(t.entries.filter((e) => !isRouter(e.label) && answered(e))));
+  const top = (es) => Math.max(...es.map((e) => e.quality));
+  const good = (es) => es.filter((e) => e.quality >= GOOD_ENOUGH * top(es));
+  const byCost = (a, b) => (a.cost_usd || 0) - (b.cost_usd || 0) || (a.total_s || 0) - (b.total_s || 0);
+  const byTime = (a, b) => (a.total_s || 0) - (b.total_s || 0) || (a.cost_usd || 0) - (b.cost_usd || 0);
+  const bestEach = sum(pick((es) => [...es].sort((a, b) => b.quality - a.quality || byCost(a, b))[0]));
+  const cheapEach = sum(pick((es) => good(es).sort(byCost)[0]));
+  const fastEach = sum(pick((es) => good(es).sort(byTime)[0]));
+  const real = router ? sum(tests.map((t) => t.entries.find((e) => e.label === router))) : null;
+
+  const ceilingPop = (what) => () => [
+    el("h4", { text: "A ceiling, not a real router" }),
+    el("p", { text: `For each test this picks ${what} from the results the models actually got. It can only do that because it sees every answer and score first; no real router can. It shows the most a router could win on these tests.` }),
+    el("p", { text: `"Within 10%" uses the best-pick cutoff: at least 90% of that test's top score.${router ? ` ${router} is left out of the choices, since it is the router being measured.` : ""}` })];
+  const rows = [
+    [`Best single model: ${single.m}`, single, () => [el("h4", { text: "Best single model" }),
+      el("p", { text: `The model with the highest average quality on these ${tests.length} tests${full.length ? ", among those that answered all of them" : ""}. Every test goes to the same model.` })]],
+    ["Perfect router, best answer each test", bestEach, ceilingPop("the highest-scoring answer (cheapest on a tie)")],
+    ["Perfect router, cheapest within 10%", cheapEach, ceilingPop("the cheapest answer within 10% of the top score")],
+    ["Perfect router, fastest within 10%", fastEach, ceilingPop("the fastest answer within 10% of the top score")],
+  ];
+  if (real) rows.push([`${router} (real router)`, real, () => [el("h4", { text: `${router}: the real router` }),
+    el("p", { text: "What the router actually scored, picking a model for each test without seeing the answers first. Same tests as the rows above." })]]);
+
+  const table = el("table", { "aria-label": "Router check" },
+    el("thead", {}, el("tr", {}, ...["", "Avg quality", "Avg time/test", "Total cost"].map((h) => el("th", { text: h })))));
+  const body = el("tbody");
+  for (const [name, r, explain] of rows) {
+    body.append(el("tr", {}, el("td", {}, popNum(name, explain)), el("td", { text: fmt(r.quality, 1) }),
+                   el("td", { text: fmt(r.time, 1, "s") }), el("td", { text: `$${r.cost.toFixed(3)}` })));
+  }
+  table.append(body);
+  let verdict = "";
+  if (real) {
+    const gap = bestEach.quality - single.quality;
+    const cost = `at ${fmt(real.time, 1, "s")} a test and $${real.cost.toFixed(3)} against ${fmt(single.time, 1, "s")} and $${single.cost.toFixed(3)} for ${single.m}.`;
+    if (real.quality < single.quality - 0.05)
+      verdict = `${router} scored below the best single model (${fmt(real.quality, 1)} vs ${fmt(single.quality, 1)}), ` + cost;
+    else if (gap > 0.05 && real.quality >= bestEach.quality - 0.05)
+      verdict = `${router} matched or beat the best-answer ceiling (${fmt(real.quality, 1)} vs ${fmt(bestEach.quality, 1)}; it can, because the ceiling only picks among the other models), ` + cost;
+    else if (gap > 0.05)
+      verdict = `${router} captured ${Math.min(100, Math.round(100 * (real.quality - single.quality) / gap))}% of the quality gap between the best single model (${fmt(single.quality, 1)}) and the best-answer ceiling (${fmt(bestEach.quality, 1)}), ` + cost;
+    else
+      verdict = `On these tests the best single model is already at the ceiling, so there's no quality gap for a router to close; compare time and cost instead.`;
+  }
+  const left = data.tests.length - tests.length;
+  const coverage = `Over the ${tests.length} test${tests.length > 1 ? "s" : ""} ${router ? `${router} answered` : "with answers"}`
+    + (left ? ` (${left} left out: ${router ? "it" : "no model"} didn't answer them)` : "") + ". No new calls: this is maths on the scores above.";
+  box.replaceChildren(el("h3", { text: "Router check: how much does routing win here?" }),
+                      ...(verdict ? [el("p", { class: "verdict", text: verdict })] : []),
+                      table, el("div", { class: "footnote", text: coverage + " Hover or tap a row name for what it means." }));
+  box.hidden = false;
+}
 
 // ------------------------------------------------------------------ past runs
 

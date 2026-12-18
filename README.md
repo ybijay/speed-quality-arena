@@ -99,6 +99,12 @@ long-context test (Qwen3.6 on Ollama at 32K skips the 48K log) leaves that test 
 Long-context tests are graded by their rubric alone, since the log is too big to hand the judge.
 Saved suites reopen from **Past runs**.
 
+Under a suite's results, **Router check** asks how much routing wins on these tests, using the saved
+scores only (no new calls). It compares the best single model, a "perfect router" that picks per test
+in hindsight (best answer; cheapest or fastest within 10% of that test's top score), and Nexus Auto's
+real result, over the tests Nexus Auto answered. The perfect-router rows are ceilings, not something a
+real router can reach, since they see every answer's score first.
+
 ### Local model (Qwen4 on Strata)
 
 The local racer is Qwen4 35B-A3B served by Strata (the Pascal build) on Blueboy, with a 64K context, so
