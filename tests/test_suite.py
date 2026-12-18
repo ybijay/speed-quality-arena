@@ -75,6 +75,7 @@ def test_suite_runs_every_test_and_skips_what_does_not_fit(tmp_path, monkeypatch
     assert small["skipped"] and "context window" in small["error"]
     assert "long_context_48k" not in result.common and len(result.common) == 13
     assert (tmp_path / result.folder.split("/")[-1] / "suite.json").exists()
+    assert result.judge == "judge"
 
 
 def test_suite_over_the_web(tmp_path, monkeypatch):

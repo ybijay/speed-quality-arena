@@ -120,6 +120,6 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError(f"no config at {path}")
     providers = {name: _provider(name, raw) for name, raw in data.get("providers", {}).items()}
     models = [ModelSpec(**raw) for raw in data.get("models", [])]
-    judge = ModelSpec(label="judge", **data["judge"]) if data.get("judge") else None
+    judge = ModelSpec(**{"label": "judge", **data["judge"]}) if data.get("judge") else None
     run = RunSettings(**data.get("run", {}))
     return Config(providers, models, judge, run)

@@ -13,7 +13,8 @@ Built by Bijay for the Fireworks Ultra-fast Buildathon (Indie track, open-weight
   included), tokens per second from the first token to the end, and total time.
 - **Quality**, 0 to 100: half from automatic checks in the task's rubric (regexes, JSON schemas,
   Python syntax checks; generated code is never run), half from an open-weight model acting as judge
-  (0 to 10). With `--no-judge` the rubric score stands alone.
+  (0 to 10; GLM 5.3 by default, set under `[judge]` in `arena.toml`). Results and reports say "Judged by"
+  that model, as saved with the run. With `--no-judge` the rubric score stands alone.
 - **Cost**, from the token counts the server reports and the prices in `arena.toml`.
 - **Best pick**: the fastest model whose quality is at least 90% of the top score in that race.
 
