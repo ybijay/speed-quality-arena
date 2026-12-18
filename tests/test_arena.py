@@ -241,6 +241,7 @@ def test_local_models_warm_up_before_the_race(tmp_path, monkeypatch):
     by = {e.completion.label: e.completion for e in result.entries}
     assert by["Local"].load_s is not None and by["Hosted"].load_s is None
     assert events.index(("Local", "warmed")) < events.index(("Hosted", "start"))
+    assert result.judge == ""  # judging off is recorded, so the page says "No judge"
 
 
 def test_failed_judge_is_retried_once_after_the_others(tmp_path, monkeypatch):
@@ -278,6 +279,7 @@ def test_failed_judge_is_retried_once_after_the_others(tmp_path, monkeypatch):
     assert by["C"].quality == by["C"].auto_score
     assert not any(e.judge_retry_pending for e in result.entries)
     assert events.count(("A", "graded")) == 2 and events.count(("B", "graded")) == 1
+    assert result.judge == "judge"  # no label in this config: the model id's last part
 
 
 def test_no_answer_is_not_judged(tmp_path, monkeypatch):
@@ -319,3 +321,9 @@ def test_scoreboard_ranks_by_quality_then_time_with_unfinished_last():
                e("failed", None, 1, error="HTTP 500"), e("tie-slower", 90, 20)]
     assert [x.completion.label for x in sorted(entries, key=rank_key)] == [
         "slow-top", "fast-ok", "tie-slower", "cut-off", "failed"]
+
+
+def test_judge_has_a_display_name():
+    from arena.config import load_config
+    from arena.race import judge_name
+    assert judge_name(load_config()) == "GLM 5.3"

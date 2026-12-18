@@ -264,7 +264,7 @@ const el = (tag, attrs = {}, ...kids) => {
 const fmt = (v, digits = 2, unit = "") => (v === null || v === undefined) ? "–" : `${Number(v).toFixed(digits)}${unit}`;
 const short = (m) => (m || "").split("/").pop();
 
-const state = { tasks: [], models: [], task: null, lanes: {}, entries: {}, source: null, finishOrder: 0 };
+const state = { judge: null, tasks: [], models: [], task: null, lanes: {}, entries: {}, source: null, finishOrder: 0 };
 
 async function getJSON(url) {
   const r = await fetch(url);
@@ -603,6 +603,7 @@ function beginRace(task, chosen, title, keepAsked = false) {
   for (const label of chosen) params.append("models", label);  // labels may contain commas
   setExportable(null);
   openStream(`/api/race?${params}`, (result) => {
+    state.judge = result.judge;
     finish(result.best, Object.values(state.entries), result.stopped);
     setExportable(folderId(result.folder));
   }, "Race");
@@ -676,6 +677,7 @@ function fillMatrixRow(test) {
 }
 
 function showSuite(data) {
+  state.judge = data.judge;
   $("#suite").hidden = false;
   state.timeLabel = data.totals.length && data.totals[0].mean_s !== undefined ? "average time per test (faster ←)" : null;
   const perModel = data.totals.length && data.totals[0].mean_s !== undefined;  // suites saved before this kept a common set
@@ -919,8 +921,22 @@ function showResults(best, entries, stopped = null) {
   } else {
     hero.replaceChildren(el("div", { class: "why", text: "No model produced a gradable answer." }));
   }
+  hero.append(judgedBy(state.judge, !!(b && b.suite)));
   drawChart(ok, best);
   drawBoard(entries, best);
+}
+
+// "Judged by GLM 5.3" under the best pick, from the judge saved with the run (null: saved before runs recorded it).
+function judgedBy(judge, suite) {
+  if (judge === null || judge === undefined) return el("div", { class: "rule", text: "Judge not recorded (saved before runs noted it)." });
+  if (!judge) return el("div", { class: "rule" }, popNum("No judge (rubric only)", () => [
+    el("h4", { text: "Judging was off" }),
+    el("p", { text: "Quality here is the rubric score alone: the automatic checks each test comes with." })]));
+  return el("div", { class: "rule" }, popNum(`Judged by ${judge}`, () => [
+    el("h4", { text: `Judge: ${judge}` }),
+    el("p", { text: `An open-weight model, ${judge}, scores each answer from 0 to 10. That score is half of quality; `
+                    + "the other half is the rubric, automatic checks that need no model."
+                    + (suite ? " Long-context tests and answers that came back empty are scored by the rubric alone." : " A custom prompt has no rubric, so there the judge is the whole score.") })]));
 }
 
 // "(12 of 14 tests: 2 errors; ran out of tokens on 1)" when a suite average doesn't cover every test.
@@ -1191,6 +1207,7 @@ function renderSaved(data) {
     handlers.graded({ label: c.label, entry: e });
   }
   state.entries = Object.fromEntries(entries.map((e) => [e.completion.label, e]));
+  state.judge = data.judge;
   finish(data.best, entries, !!data.stopped);
 }
 

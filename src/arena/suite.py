@@ -59,6 +59,7 @@ class SuiteResult:
     folder: str | None = None
     stopped: bool = False  # stopped partway; tests holds only the tests that finished
     planned: int = 0       # how many tests the suite was meant to run
+    judge: str | None = None  # who judged: a name, "" when judging was off; None in suites saved before this
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -177,7 +178,8 @@ async def run_suite(
         title += f", stopped after {len(tests)}"
     out = SuiteResult(suite, title, started.isoformat(timespec="seconds"),
                       labels, tests, common, totals, best, round(judge_cost, 6), str(folder),
-                      stopped=stopped, planned=len(tasks))
+                      stopped=stopped, planned=len(tasks),
+                      judge=race_mod.judge_name(cfg) if use_judge else "")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "suite.json").write_text(json.dumps(out.to_dict(), indent=2), encoding="utf-8")
     return out

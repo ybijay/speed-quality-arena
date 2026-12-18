@@ -100,6 +100,7 @@ context_window = 32768   # Blueboy serves it at 32K; longer GenBench logs are sk
 first_token_timeout_s = 300
 
 [judge]
+label = "GLM 5.3"  # the name shown as "Judged by …" on results and reports
 provider = "fireworks"
 model = "accounts/fireworks/models/glm-5p3"
 price_in = 1.40

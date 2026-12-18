@@ -202,7 +202,7 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
 
         return _stream({"task": task, "title": all_tasks[task].title, "models": [s.label for s in specs], "judge": judge}, work,
                        lambda r: {"best": r.best, "folder": r.folder, "judge_cost_usd": r.judge_cost_usd,
-                                  "stopped": r.stopped})
+                                  "stopped": r.stopped, "judge": r.judge})
 
     @app.get("/api/suite")
     async def run_suite_route(

@@ -57,12 +57,20 @@ class RaceResult:
     stopped: bool = False  # someone stopped the race before every model finished
     prompt: str = ""  # a custom prompt, kept so the saved run and its report show what was asked
     goal: str = ""
+    judge: str | None = None  # who judged: a name, "" when judging was off; None in runs saved before this
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
 STOPPED = "stopped before it finished"
+
+
+def judge_name(cfg: Config) -> str:
+    """The judge as results show it: its label in arena.toml, else the last part of its model id."""
+    if not cfg.judge:
+        return ""
+    return cfg.judge.label if cfg.judge.label != "judge" else cfg.judge.model.rsplit("/", 1)[-1]
 
 
 async def _until_done_or_stopped(jobs: list[asyncio.Task], stop: asyncio.Event | None) -> None:
@@ -284,7 +292,8 @@ async def race(
     judge_cost = round(sum(e.judge_cost_usd for e in entries), 6)
     result = RaceResult(task.key, task.title, started.isoformat(timespec="seconds"), list(entries),
                         pick_best(list(entries)), judge_cost, stopped=bool(stop and stop.is_set()),
-                        prompt=task.prompt if not task.has_rubric else "", goal=task.goal if not task.has_rubric else "")
+                        prompt=task.prompt if not task.has_rubric else "", goal=task.goal if not task.has_rubric else "",
+                        judge=judge_name(cfg) if use_judge else "")
     if save:
         folder.mkdir(parents=True, exist_ok=True)
         result.folder = str(folder)
