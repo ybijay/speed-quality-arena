@@ -1,6 +1,7 @@
 """A fake Fireworks that streams canned answers with per-model speeds, for trying the web page offline.
 
-    uv run python tests/slow_fake.py      # then open http://localhost:8001
+    uv run python tests/slow_fake.py            # then open http://localhost:8001
+    uv run python tests/slow_fake.py --public   # the public demo mode; admin link: http://localhost:8001/?admin=demo
 
 The page then races simulated models; nothing it shows is a real measurement.
 """
@@ -76,6 +77,8 @@ if __name__ == "__main__":
 
     os.environ.setdefault("FIREWORKS_API_KEY", "fake")
     os.environ.setdefault("NEXUS_API_KEY", "fake")
-    from arena.server import create_app
+    from arena.server import PublicMode, create_app
 
-    uvicorn.run(create_app(transport=httpx.MockTransport(handler)), host="127.0.0.1", port=8001, log_level="warning")
+    public = PublicMode(admin_token="demo") if "--public" in sys.argv else None
+    uvicorn.run(create_app(transport=httpx.MockTransport(handler), public=public),
+                host="127.0.0.1", port=8001, log_level="warning")

@@ -7,6 +7,7 @@ popups are all inline. Open it in any browser, or send it to someone.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,11 @@ from arena import race as race_mod
 
 WEB_DIR = Path(__file__).parent / "web"
 MAIN_SCRIPT = "<script>\nconst $ = "  # where the page's own script starts; the data goes just before it
+
+
+def folder_name(folder: str) -> str:
+    """The last part of a run folder's path, whichever machine wrote it (Windows or not)."""
+    return re.split(r"[\\/]", folder.rstrip("\\/"))[-1]
 
 
 class RunNotFound(LookupError):
@@ -36,8 +42,11 @@ def latest_run_id() -> str | None:
     return max((p.parent.name for p in found), default=None)
 
 
-def build_report(run_id: str) -> str:
+def build_report(run_id: str, hide_folder: bool = False) -> str:
+    """hide_folder: keep only the run folder's name, not where it is on disk (for the public demo)."""
     data = load_run(run_id)
+    if hide_folder and data.get("folder"):
+        data["folder"] = folder_name(data["folder"])
     for entry in data.get("entries", []):  # thinking can be tens of thousands of tokens; the answer is kept
         entry.get("completion", {}).pop("reasoning", None)
     data["run_id"] = run_id

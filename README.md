@@ -48,7 +48,8 @@ see which rubric checks passed and the full answer. **Past runs** reopens any sa
 **■ Stop** appears while a race or suite runs. It cuts off the models still answering (they show
 "stopped before it finished"), keeps and grades the ones that finished, and saves the run marked as
 stopped: a red "Race stopped" banner in the results and "STOPPED" in Past runs. A stopped suite keeps
-the tests that finished and leaves out the one that was running. Closing the page stops the run too.
+the tests that finished and leaves out the one that was running. Closing the page stops the run too
+(except in public demo mode, below).
 
 **✎ Your own prompt** (next to the tasks) races anything you type, up to 8,000 characters. There's no
 rubric for it, so the open-model judge alone scores each answer; an optional note tells the judge what
@@ -61,6 +62,51 @@ and no server needed. Open it in any browser or send it. From the terminal:
 
 To try the page without any API keys, `uv run python tests/slow_fake.py` serves it on port 8001
 against simulated models. Nothing it shows is a real measurement.
+
+### Public demo mode (a public link for judges and visitors)
+
+```powershell
+uv run arena web --public --no-open
+```
+
+Built for putting the arena on a public link for a few days, on your own keys:
+
+- **One race at a time for everyone.** When a visitor starts a race, everyone who opens the page sees
+  that race live, cards and clocks included, even if they arrive halfway through. Start race shows
+  "Demo race in progress…" until it finishes. The lock is on the server, so two clicks can't both start.
+- **Only whoever started a race can stop it** (or you, with the admin link). The race keeps going if its
+  starter closes the page, since others may be watching.
+- **Caps:** 10 visitor races an hour and 60 a day (`--races-per-hour`, `--races-per-day`); a race still
+  running after 7 minutes is stopped (`--max-race-min`). The page shows how many races are left.
+- **Your own prompt** is capped at 2,000 characters (`--custom-limit 0` turns it off), and everyone
+  watching sees the prompt. Typed-prompt races from before the demo stay out of Past runs.
+- **No full suite** (it takes over an hour). Past runs, the Router check and Export report all work.
+- **No secrets or local paths** go out: keys stay in `.env` and are never sent; run folders show only
+  their name; the API docs pages are off.
+
+The terminal prints an **admin link** (`http://localhost:8000/?admin=…`): open it on your machine to
+skip the caps and stop any race. Don't share it. It changes on every start unless you put
+`ARENA_ADMIN_TOKEN=some-long-random-text` in `.env`.
+
+To try it offline: `uv run python tests/slow_fake.py --public` (admin link `http://localhost:8001/?admin=demo`).
+
+#### Putting it on a public link with Tailscale Funnel (Windows)
+
+The page streams races with server-sent events, which Cloudflare's free quick tunnels
+(`cloudflared tunnel --url …`) don't support, so use Tailscale Funnel: free, a stable HTTPS address,
+and the arena stays bound to `127.0.0.1` with nothing opened on your router.
+
+1. Install Tailscale on the machine running the arena (`winget install Tailscale.Tailscale`) and sign in.
+2. In an admin PowerShell, start the arena in one window (`uv run arena web --public --no-open`), then in another:
+   ```powershell
+   tailscale funnel --bg --https=443 127.0.0.1:8000
+   ```
+   The first time, it prints a link to turn on HTTPS and Funnel for your tailnet; open it, approve, and
+   run the command again. It prints the public address, `https://<machine>.<tailnet>.ts.net/`.
+3. Check it from a phone on mobile data. `tailscale funnel status` shows what's shared.
+4. Keep up while it's public: this machine awake (Settings > System > Power: sleep "Never"), the arena
+   window, and anything your racers need (for the local Qwen: the SSH tunnel to Blueboy and Strata).
+5. **Take it down:** `tailscale funnel --https=443 127.0.0.1:8000 off`, then Ctrl+C in the arena window.
 
 ## Run a race
 

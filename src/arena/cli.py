@@ -257,20 +257,46 @@ def web(
     port: int = typer.Option(8000, help="Port to listen on"),
     host: str = typer.Option("127.0.0.1", help="Use 0.0.0.0 to let other machines on your network open it"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the page in your browser"),
+    public: bool = typer.Option(False, "--public", help="Public demo: one race at a time for everyone, others watch live"),
+    races_per_hour: int = typer.Option(10, help="Public demo: most races visitors can start in an hour"),
+    races_per_day: int = typer.Option(60, help="Public demo: most races visitors can start in a day"),
+    custom_limit: int = typer.Option(2000, help="Public demo: most characters in a typed prompt; 0 turns it off"),
+    max_race_min: float = typer.Option(7, help="Public demo: stop a race still running after this many minutes"),
 ) -> None:
-    """Serve the arena's web page."""
+    """Serve the arena's web page. With --public, it's safe to put on a public link (see README)."""
+    import os
+    import secrets
     import threading
     import webbrowser
 
     import uvicorn
 
-    from arena.server import create_app
+    from arena.server import PublicMode, create_app
+    from arena.tasks import MAX_CUSTOM_PROMPT
 
     url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}"
-    console.print(f"Arena running at [bold]{url}[/]  (Ctrl+C to stop)")
+    mode = None
+    if public:
+        if host != "127.0.0.1":
+            console.print("[yellow]Public mode is meant to listen on 127.0.0.1 only, behind the tunnel. "
+                          f"You asked for {host}.[/]")
+        from dotenv import load_dotenv
+
+        from arena.config import ROOT
+
+        load_dotenv(ROOT / ".env")  # ARENA_ADMIN_TOKEN may be there, to keep the same admin link across restarts
+        token = os.environ.get("ARENA_ADMIN_TOKEN") or secrets.token_urlsafe(18)
+        mode = PublicMode(admin_token=token, races_per_hour=races_per_hour, races_per_day=races_per_day,
+                          custom_limit=max(0, min(custom_limit, MAX_CUSTOM_PROMPT)), max_race_s=max_race_min * 60)
+        console.print(f"[bold]Public demo mode[/]: one race at a time, {races_per_hour}/hour and {races_per_day}/day, "
+                      f"races stop after {max_race_min:g} min, own prompt "
+                      + (f"up to {mode.custom_limit:,} characters" if mode.custom_limit else "off") + ", no full suite.")
+        console.print(f"Your admin link (skips the caps, can stop any race; don't share it):\n  {url}/?admin={token}")
+        url = f"{url}/?admin={token}"
+    console.print(f"Arena running at [bold]{url.split('/?')[0]}[/]  (Ctrl+C to stop)")
     if open_browser:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
-    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
+    uvicorn.run(create_app(public=mode), host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":
