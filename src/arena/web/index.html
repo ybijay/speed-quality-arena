@@ -77,6 +77,10 @@
   details.prompt pre { white-space: pre-wrap; max-height: 260px; overflow: auto; background: var(--surface-2);
                        padding: 10px; border-radius: 8px; font: 12px/1.45 var(--mono); color: var(--text-primary); }
   .error-box { color: var(--critical); font-size: 14px; }
+  .public-note { color: var(--text-secondary); font-size: 14px; margin: 0 0 10px; }
+  .live-bar { border: 2px solid var(--accent); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
+  .live-bar b { color: var(--critical); }
+  .live-bar button { margin-left: 8px; }
   button.stop { background: none; color: var(--critical); border: 2px solid var(--critical); border-radius: 10px;
                 padding: 8px 18px; font-weight: 600; cursor: pointer; }
   button.export { background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px;
@@ -187,6 +191,8 @@
   </header>
 
   <div class="report-head" id="report-head"></div>
+  <div class="public-note" id="public-note" hidden></div>
+  <div class="live-bar" id="live-bar" role="status" hidden></div>
   <section class="panel controls" aria-label="Race setup">
     <div class="row"><span class="label">Task</span><div class="row" id="tasks" role="group"></div></div>
     <div class="custom" id="custom">
@@ -264,7 +270,12 @@ const el = (tag, attrs = {}, ...kids) => {
 const fmt = (v, digits = 2, unit = "") => (v === null || v === undefined) ? "–" : `${Number(v).toFixed(digits)}${unit}`;
 const short = (m) => (m || "").split("/").pop();
 
-const state = { judge: null, tasks: [], models: [], task: null, lanes: {}, entries: {}, source: null, finishOrder: 0 };
+const state = { judge: null, tasks: [], models: [], task: null, lanes: {}, entries: {}, source: null, finishOrder: 0,
+                pub: null, admin: null, owner: null, base: null, watching: false, saved: false };
+
+// When an event happened, on this page's clock. A live race's events carry `at` (seconds since it began),
+// so a visitor who joins a public race late, and gets the race so far all at once, still sees true times.
+const stamp = (at) => (state.base !== null && at !== undefined) ? state.base + at * 1000 : performance.now();
 
 async function getJSON(url) {
   const r = await fetch(url);
@@ -281,9 +292,19 @@ async function init() {
     renderSaved(r);
     return;
   }
+  const asked = new URLSearchParams(location.search).get("admin");
+  if (asked) {  // the admin link: keep the token for this tab and take it out of the address bar
+    sessionStorage.setItem("arena-admin", asked);
+    history.replaceState(null, "", location.pathname);
+  }
+  state.admin = sessionStorage.getItem("arena-admin");
+  let status;
   try {
-    [state.tasks, state.models] = await Promise.all([getJSON("/api/tasks"), getJSON("/api/models")]);
+    [state.tasks, state.models, status] = await Promise.all([getJSON("/api/tasks"), getJSON("/api/models"),
+      getJSON("/api/status" + (state.admin ? `?admin=${encodeURIComponent(state.admin)}` : ""))]);
   } catch (e) { $("#error").textContent = e.message; return; }
+  state.pub = status.public ? status : null;
+  if (state.pub) CUSTOM_LIMIT = state.pub.custom_limit;
   const tasksBox = $("#tasks");
   for (const t of state.tasks.filter((t) => t.suite === "arena")) {
     const b = el("button", { class: "seg", "aria-pressed": "false", text: t.title });
@@ -297,15 +318,18 @@ async function init() {
                       el("option", { value: "", text: "One GenBench test…" }));
     for (const t of genbench) select.append(el("option", { value: t.key, text: t.title }));
     select.onchange = () => select.value && pickTask(select.value);
-    const all = el("button", { class: "seg suite", "aria-pressed": "false", text: `Full GenBench suite (${genbench.length} tests)` });
-    all.dataset.key = "suite:genbench";
-    all.onclick = () => pickTask("suite:genbench");
-    tasksBox.append(select, all);
+    tasksBox.append(select);
+    if (!state.pub) {  // the public demo has no full suite: it takes over an hour
+      const all = el("button", { class: "seg suite", "aria-pressed": "false", text: `Full GenBench suite (${genbench.length} tests)` });
+      all.dataset.key = "suite:genbench";
+      all.onclick = () => pickTask("suite:genbench");
+      tasksBox.append(all);
+    }
   }
   const mine = el("button", { class: "seg", "aria-pressed": "false", text: "✎ Your own prompt" });
   mine.dataset.key = "custom";
   mine.onclick = () => pickTask("custom");
-  tasksBox.append(mine);
+  if (!state.pub || CUSTOM_LIMIT > 0) tasksBox.append(mine);
   const count = () => {
     const n = $("#custom-prompt").value.trim().length;
     $("#custom-count").replaceChildren(el("span", { class: n > CUSTOM_LIMIT ? "over" : "", text: `${n.toLocaleString()} / ${CUSTOM_LIMIT.toLocaleString()} characters` }));
@@ -324,9 +348,14 @@ async function init() {
     modelsBox.append(chip);
   }
   await loadRuns();
+  if (state.pub) {
+    if (CUSTOM_LIMIT) $("#custom .hint span").textContent += " Everyone watching the demo sees your prompt and the answers.";
+    await refreshStatus();
+    setInterval(() => { if (!state.source) refreshStatus(); }, 4000);
+  }
 }
 
-const CUSTOM_LIMIT = 8000;  // same as MAX_CUSTOM_PROMPT on the server
+let CUSTOM_LIMIT = 8000;  // same as MAX_CUSTOM_PROMPT on the server; less on the public demo
 
 function pickTask(key) {
   state.task = key;
@@ -421,8 +450,8 @@ function resetLanes(labels, title) {
 
 // The lane events, shared by a single race and each race of a suite.
 function attachRaceHandlers(src, on) {
-  on("warmup", ({ label }) => {
-    const L = state.lanes[label]; L.loading = performance.now(); L.status.textContent = "loading model…";
+  on("warmup", ({ label, at }) => {
+    const L = state.lanes[label]; L.loading = stamp(at); L.status.textContent = "loading model…";
     for (const other of Object.values(state.lanes)) {
       if (other.loading === null && other.start === null) other.status.textContent = "waiting for local models to load";
     }
@@ -440,13 +469,13 @@ function attachRaceHandlers(src, on) {
     L.served.textContent = `first try failed (${reason.slice(0, 70)}), retrying once`;
     L.retrying = true;
   });
-  on("start", ({ label }) => {
-    const L = state.lanes[label]; L.start = performance.now();
+  on("start", ({ label, at }) => {
+    const L = state.lanes[label]; L.start = stamp(at);
     L.status.textContent = L.retrying ? "retrying: sending prompt…" : "sending prompt…";
   });
-  on("delta", ({ label, kind, text }) => {
+  on("delta", ({ label, kind, text, at }) => {
     const L = state.lanes[label];
-    if (L.first === null) { L.first = performance.now(); L.metrics[0].textContent = fmt((L.first - L.start) / 1000, 2, "s"); }
+    if (L.first === null) { L.first = stamp(at); L.metrics[0].textContent = fmt((L.first - L.start) / 1000, 2, "s"); }
     L.status.textContent = kind === "reasoning" ? "thinking…" : "answering…";
     appendText(L, kind, text);
   });
@@ -472,8 +501,8 @@ function attachRaceHandlers(src, on) {
     L.metrics[1].textContent = fmt(c.tokens_per_sec, 0) + (c.tokens_estimated ? "~" : "");
     L.metrics[2].textContent = `$${c.cost_usd.toFixed(4)}`;
   });
-  on("judging", ({ label, limit_s }) => {
-    const L = state.lanes[label]; L.judging = performance.now(); L.judgeLimit = limit_s;
+  on("judging", ({ label, limit_s, at }) => {
+    const L = state.lanes[label]; L.judging = stamp(at); L.judgeLimit = limit_s;
     L.judgeRetry = label in state.entries;  // already graded once: this is the queued retry
   });
   on("graded", ({ label, entry }) => {
@@ -512,11 +541,38 @@ function openStream(url, onResult, what) {
   const on = (name, fn) => src.addEventListener(name, (e) => fn(JSON.parse(e.data)));
   attachRaceHandlers(src, on);
   let finished = false;
-  on("begin", ({ run_id }) => { state.runId = run_id; showStop(true); });
-  on("result", (result) => { finished = true; src.close(); showStop(false); onResult(result); loadRuns(); });
+  on("owner", ({ token }) => { state.owner = token; });
+  on("busy", ({ title }) => {
+    state.owner = null;
+    $("#error").textContent = `Someone else's demo race (${title}) started just before yours, so you're watching it. `
+                              + "You can start one when it finishes.";
+  });
+  on("notice", ({ text }) => { $("#error").textContent = text; });
+  on("begin", (b) => {
+    state.runId = b.run_id;
+    state.base = b.elapsed !== undefined ? performance.now() - b.elapsed * 1000 : null;
+    if (b.public) {  // public demo: everyone gets the same race, so its lanes come from the server
+      state.watching = !state.owner;
+      showAsked(b.prompt || "", b.goal || "");
+      $("#results").hidden = true; $("#suite").hidden = true;
+      resetLanes(b.models, `Race: ${b.title}` + (state.owner ? "" : " (live demo, watching)"));
+      $("#go").disabled = true;
+      clearInterval(ticker); ticker = setInterval(tick, 100);
+      setExportable(null);
+      showLive(null);
+    }
+    showStop(!state.pub || !!state.owner || !!state.pub.admin);
+  });
+  on("result", (result) => {
+    finished = true; src.close(); showStop(false); onResult(result); loadRuns();
+    state.owner = null; state.watching = false; state.base = null;
+    if (state.pub) refreshStatus();
+  });
+  on("idle", () => { finished = true; stop(""); state.watching = false; if (state.pub) refreshStatus(); });
   const stop = (message) => {
     src.close();
     if (state.source === src) state.source = null;
+    state.owner = null; state.watching = false; state.base = null;
     $("#go").disabled = false; clearInterval(ticker); showStop(false);
     if (message) $("#error").textContent = message;
     for (const L of Object.values(state.lanes)) if (!L.done) L.status.textContent = "stopped";
@@ -525,7 +581,8 @@ function openStream(url, onResult, what) {
   src.onerror = () => {
     // EventSource would quietly reconnect and start the work again; stop instead and say so.
     if (state.source !== src || finished) return;
-    stop($("#error").textContent || "Lost the connection to the arena server. Check the terminal running `arena web`.");
+    stop($("#error").textContent || (state.pub ? "Lost the connection to the demo. Refresh the page to watch again."
+                                     : "Lost the connection to the arena server. Check the terminal running `arena web`."));
   };
   return { src, on };
 }
@@ -534,6 +591,8 @@ function openStream(url, onResult, what) {
 function showStop(on) {
   const b = $("#stop");
   b.disabled = !on; b.textContent = "■ Stop race";
+  b.title = state.pub && state.watching && !on ? "Only the person who started this race can stop it"
+                                               : "Stops the race or suite that is running";
   if (!on) state.runId = null;
 }
 
@@ -544,7 +603,9 @@ async function stopRun() {
   const b = $("#stop");
   b.disabled = true; b.textContent = "Stopping…";
   try {
-    const r = await fetch(`/api/stop/${encodeURIComponent(state.runId)}`, { method: "POST" });
+    const token = state.owner || state.pub?.admin && state.admin;
+    const r = await fetch(`/api/stop/${encodeURIComponent(state.runId)}` + (token ? `?token=${encodeURIComponent(token)}` : ""),
+                          { method: "POST" });
     if (!r.ok && r.status !== 404) throw new Error(`HTTP ${r.status}`);
   } catch (e) {
     b.disabled = false; b.textContent = "■ Stop race";
@@ -601,12 +662,59 @@ function beginRace(task, chosen, title, keepAsked = false) {
 
   const params = new URLSearchParams({ task, judge: $("#judge").checked });
   for (const label of chosen) params.append("models", label);  // labels may contain commas
+  if (state.pub && state.admin) params.set("admin", state.admin);
   setExportable(null);
-  openStream(`/api/race?${params}`, (result) => {
-    state.judge = result.judge;
-    finish(result.best, Object.values(state.entries), result.stopped);
-    setExportable(folderId(result.folder));
-  }, "Race");
+  state.saved = false;
+  openStream(`/api/race?${params}`, raceDone, "Race");
+}
+
+function raceDone(result) {
+  state.judge = result.judge;
+  finish(result.best, Object.values(state.entries), result.stopped);
+  setExportable(folderId(result.folder));
+}
+
+// ------------------------------------------------------------------ public demo (arena web --public)
+// One race at a time for everyone. Whoever starts it can stop it; everyone else watches it live.
+
+function watchLive() {
+  if (state.source) state.source.close();
+  $("#error").textContent = "";
+  state.saved = false; state.owner = null; state.watching = true;
+  openStream("/api/live", raceDone, "Race");
+}
+
+// The bar above the controls: what the demo allows, and a race in progress the visitor isn't watching.
+function showLive(live) {
+  const bar = $("#live-bar");
+  if (!live || state.source) { bar.hidden = true; return; }
+  const watch = el("button", { class: "go", text: "Watch it live" });
+  watch.onclick = watchLive;
+  bar.replaceChildren(el("b", { text: "● A demo race is in progress" }),
+                      ` (${live.title}, ${live.elapsed_s}s so far). One race runs at a time; you can start yours when it finishes. `,
+                      watch);
+  bar.hidden = false;
+}
+
+async function refreshStatus() {
+  try {
+    state.pub = await getJSON("/api/status" + (state.admin ? `?admin=${encodeURIComponent(state.admin)}` : ""));
+  } catch { return; }
+  const p = state.pub;
+  const busy = !!p.live;
+  $("#public-note").textContent = (p.admin ? "Admin: no caps, and you can stop any race. " : "")
+    + `Public demo: one race at a time for everyone, and everyone watching sees it live. `
+    + `${p.races_left_hour} of ${p.races_per_hour} races left this hour (${p.races_left_day} today). `
+    + `Races stop after ${Math.round(p.max_race_s / 60)} minutes. The full suite is off here; pick one in Past runs.`;
+  $("#public-note").hidden = false;
+  if (!state.source) {
+    $("#go").disabled = busy;
+    $("#go").textContent = busy ? "Demo race in progress…" : "Start race";
+    // A visitor who isn't looking at anything else is taken straight to the live race.
+    if (busy && !state.saved) return watchLive();
+  }
+  if (!busy) $("#go").textContent = "Start race";
+  showLive(busy ? p.live : null);
 }
 
 // ------------------------------------------------------------------ suites
@@ -1181,6 +1289,8 @@ function routerCheck(data) {
 // Show a saved run: a suite's table and totals, or a race's cards and results, as they looked live.
 function renderSaved(data) {
   if (state.source) { state.source.close(); state.source = null; }
+  state.watching = false; state.owner = null;
+  state.saved = true;  // looking at a past run: a public race starting doesn't take the page away from it
   $("#lanes").replaceChildren(); state.lanes = {};
   if (data.kind === "suite") {
     $("#race-title").hidden = true;
