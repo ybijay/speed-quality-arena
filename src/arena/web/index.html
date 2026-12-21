@@ -317,9 +317,14 @@ async function init() {
   for (const m of state.models) {
     const ready = m.status === "ready";
     const box = el("input", { type: "checkbox", value: m.label });
-    box.checked = ready && m.enabled;
+    if (m.group) box.dataset.group = m.group;
+    const rivals = () => [...modelsBox.querySelectorAll("input")].filter((i) => i !== box && m.group && i.dataset.group === m.group);
+    box.checked = ready && m.enabled && !rivals().some((i) => i.checked);
+    // same group = same GPU: picking one unpicks the other
+    box.onchange = () => { if (box.checked) for (const i of rivals()) i.checked = false; };
     box.disabled = !ready;
-    const chip = el("label", { class: "chip" + (ready ? "" : " off"), title: m.model }, box, m.label);
+    const sharing = state.models.filter((o) => o !== m && m.group && o.group === m.group).map((o) => o.label);
+    const chip = el("label", { class: "chip" + (ready ? "" : " off"), title: m.model + (sharing.length ? `\nShares a GPU with ${sharing.join(", ")}: picking one unpicks the other` : "") }, box, m.label);
     if (!ready) chip.append(el("small", { text: `(${m.status})` }));
     modelsBox.append(chip);
   }

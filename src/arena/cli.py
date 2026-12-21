@@ -13,7 +13,7 @@ from rich.live import Live
 from rich.table import Table
 
 from arena.client import Completion
-from arena.config import ConfigError, load_config
+from arena.config import ConfigError, group_conflict, load_config
 from arena.race import Entry, RaceResult, race
 from arena.tasks import load_tasks
 
@@ -146,15 +146,7 @@ def run_race(
         raise typer.BadParameter(str(exc))
     if task not in tasks:
         raise typer.BadParameter(f"unknown task '{task}'; choose from {', '.join(tasks)}")
-    if model:
-        specs = []
-        for key in model:
-            spec = cfg.find(key)
-            if spec is None:
-                raise typer.BadParameter(f"no model matches '{key}'")
-            specs.append(spec)
-    else:
-        specs = [s for s in cfg.models if s.enabled]
+    specs = _pick_models(cfg, model)
 
     board = LiveBoard([s.label for s in specs])
     with Live(board.render(), console=console, refresh_per_second=8) as live:
@@ -175,14 +167,14 @@ def run_race(
 
 
 def _pick_models(cfg, model: list[str] | None):
-    if not model:
-        return [s for s in cfg.models if s.enabled]
-    specs = []
-    for key in model:
+    specs = [] if model else [s for s in cfg.models if s.enabled]
+    for key in model or []:
         spec = cfg.find(key)
         if spec is None:
             raise typer.BadParameter(f"no model matches '{key}'")
         specs.append(spec)
+    if conflict := group_conflict(specs):
+        raise typer.BadParameter(conflict)
     return specs
 
 

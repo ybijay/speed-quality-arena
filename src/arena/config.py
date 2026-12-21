@@ -37,6 +37,8 @@ class ModelSpec:
     price_in: float = 0.0  # USD per 1M input tokens
     price_out: float = 0.0  # USD per 1M output tokens
     enabled: bool = True
+    # Models with the same group share hardware (one GPU), so only one of them can be in a race.
+    group: str | None = None
     max_tokens: int | None = None  # overrides [run] max_tokens for this model
     # Tokens the model can take in; tests with longer prompts are skipped for it (and left out of
     # everyone's suite averages). Unset = big enough for anything (hosted models).
@@ -83,6 +85,18 @@ class Config:
             if key in (spec.label.lower(), spec.model.lower()) or spec.model.lower().endswith("/" + key):
                 return spec
         return None
+
+
+def group_conflict(specs: list[ModelSpec]) -> str | None:
+    """Why these models can't race together, or None if they can: at most one per group."""
+    by_group: dict[str, list[str]] = {}
+    for spec in specs:
+        if spec.group:
+            by_group.setdefault(spec.group, []).append(spec.label)
+    for labels in by_group.values():
+        if len(labels) > 1:
+            return " and ".join(labels) + " run on the same GPU, so they can't race together: pick one"
+    return None
 
 
 def _warmup_kind(value) -> str | None:
