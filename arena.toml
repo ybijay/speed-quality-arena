@@ -85,17 +85,19 @@ served_prices = { "glm-5p3" = [1.40, 4.40], "glm-5p3-flash" = [0.15, 0.50], "dee
 label = "Qwen4 35B-A3B (Blueboy, Strata)"
 provider = "strata"
 model = "qwen4-35b-a3b-q4_k_m"
+group = "blueboy-gpu"    # models in the same group are either-or: only one of them can be in a race
 context_window = 65536   # Strata serves it at 64K, so it runs the 48K GenBench log too
 first_token_timeout_s = 300  # reading a 48K-token prompt on Blueboy takes about a minute
 # Qwen4 thinks before answering by default. To race it with thinking off, uncomment:
 # extra_body = { chat_template_kwargs = { enable_thinking = false } }
 
-# The previous local racer. Strata unloads Ollama's models while it runs, so race one or the other.
+# The previous local racer. It shares Blueboy's one GPU with Qwen4, so race one or the other.
 [[models]]
 label = "Qwen3.6 35B-A3B (Blueboy, Ollama)"
 provider = "ollama"
 model = "qwen3.6:35b-a3b-coding-mtp-q4_K_M"
 enabled = false
+group = "blueboy-gpu"
 context_window = 32768   # Blueboy serves it at 32K; longer GenBench logs are skipped for it
 first_token_timeout_s = 300
 

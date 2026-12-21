@@ -140,7 +140,9 @@ Blueboy to confirm the Ollama models came back.
 
 Qwen4 thinks before it answers. To race it with thinking off, uncomment its `extra_body` line in
 `arena.toml`. The previous racer, Qwen3.6 on Blueboy's Ollama (`OLLAMA_BASE_URL`), is still in
-`arena.toml` with `enabled = false`; race one or the other, since Strata unloads Ollama's models.
+`arena.toml` with `enabled = false`; both have
+`group = "blueboy-gpu"`, and models in the same group are either-or: picking one unpicks the other on
+the page, and a race asking for both is refused.
 
 ## Adding tasks and models
 

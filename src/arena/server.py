@@ -14,7 +14,7 @@ from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from arena import race as race_mod
-from arena.config import Config, ConfigError, load_config
+from arena.config import Config, ConfigError, group_conflict, load_config
 from arena import report as report_mod
 from arena import suite as suite_mod
 from arena.tasks import MAX_CUSTOM_GOAL, MAX_CUSTOM_PROMPT, CustomTask, load_tasks, suite_tasks
@@ -97,7 +97,7 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     def models() -> list[dict]:
         cfg = load_config()
         return [
-            {"label": s.label, "provider": s.provider, "model": s.model, "enabled": s.enabled,
+            {"label": s.label, "provider": s.provider, "model": s.model, "enabled": s.enabled, "group": s.group,
              "price_in": s.price_in, "price_out": s.price_out, "status": _model_status(cfg, s)}
             for s in cfg.models
         ]
@@ -115,6 +115,8 @@ def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
             return _failed("no model named " + ", ".join(repr(m) for m in unknown) + " in arena.toml")
         if not specs:
             return _failed("no models chosen")
+        if conflict := group_conflict(specs):  # the page prevents this; a hand-made request might not
+            return _failed(conflict)
         return cfg, all_tasks, specs
 
     def _stream(begin: dict, work, final) -> StreamingResponse:
