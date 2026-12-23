@@ -144,8 +144,8 @@ def grade(case: dict, answer: str) -> dict[str, bool]:
 
 
 def report(rows: list[dict], cost: float) -> str:
-    lines = ["# Proposal formatting check: GLM 5.3 Flash", "",
-             "A proposal passes only if every check passes.", "",
+    lines = ["# Document check: GLM 5.3 Flash", "",
+             "A document passes only if every check passes.", "",
              "| Setting | Passed | Seconds | Tokens | Failed checks |", "|---|---:|---:|---:|---|"]
     for setting in SETTINGS:
         mine = [r for r in rows if r["setting"] == setting and not r["error"]]
@@ -159,19 +159,20 @@ def report(rows: list[dict], cost: float) -> str:
     return "\n".join(lines + ["", f"Cost of the answers received: ${cost:.3f}."]) + "\n"
 
 
-async def run(cfg: Config, cases: list[dict], folder: Path, transport: httpx.AsyncBaseTransport | None = None) -> str:
+async def run(cfg: Config, cases: list[dict], folder: Path, transport: httpx.AsyncBaseTransport | None = None,
+              build=build_prompt, check=grade) -> str:
     folder.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
     cost = 0.0
     async with httpx.AsyncClient(timeout=cfg.run.timeout_s, transport=transport) as client:
         for n, case in enumerate(cases, 1):
             print(f"{n}/{len(cases)} {case['id']} ...", flush=True)
-            messages = [{"role": "user", "content": build_prompt(case)}]
+            messages = [{"role": "user", "content": build(case)}]
             done = await asyncio.gather(*(stream_chat(
                 client, cfg.provider_for(s), s, messages, max_tokens=cfg.run.max_tokens,
                 temperature=cfg.run.temperature, timeout_s=cfg.run.timeout_s) for s in variants(cfg)))
             for c in done:
-                checks = {} if c.error else grade(case, c.answer)
+                checks = {} if c.error else check(case, c.answer)
                 missed = [k for k, ok in checks.items() if not ok]
                 print(f"    {c.label:8} {c.total_s:6.1f}s  " + (c.error or ("missed: " + ", ".join(missed) if missed else "passed")))
                 rows.append({"case": case["id"], "setting": c.label, "total_s": c.total_s, "tokens": c.completion_tokens,
