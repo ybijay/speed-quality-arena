@@ -98,3 +98,11 @@ def test_entries_record_how_the_rubric_was_made(tmp_path, monkeypatch):
     e = result.entries[0]
     assert e.rubric_mode in ("mean", "accuracy", "quality") and e.rubric_accuracy is not None
     assert not e.judged and e.quality == e.auto_score
+
+
+def test_score_survives_unescaped_quotes_in_the_reason():
+    from arena.judge import parse_verdict
+
+    score, reason = parse_verdict('{"score": 4, "reason": "q5 wrongly gives "embed" instead of "too-small", so it fails"}')
+    assert score == 4 and '"embed"' in reason
+    assert parse_verdict("The score is unclear")[0] is None

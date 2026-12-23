@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -33,6 +34,7 @@ instruction-following, not length or style.
 
 Reply with only a JSON object: {{"score": <0-10>, "reason": "<one sentence>"}}"""
 
+LOOSE_VERDICT = re.compile(r'\{\s*"score"\s*:\s*(\d+(?:\.\d+)?)\s*,\s*"reason"\s*:\s*"(.*?)"?\s*\}?\s*(?:```\s*)?\Z', re.DOTALL)
 MAX_PROMPT_CHARS = 12000
 MAX_ANSWER_CHARS = 16000
 
@@ -58,6 +60,11 @@ def parse_verdict(text: str) -> tuple[float | None, str]:
             found = max(0.0, min(10.0, float(data["score"]))), str(data.get("reason", ""))
     if found:
         return found
+    # A reason that quotes code with plain double quotes isn't valid JSON, but its score is still clear.
+    loose = LOOSE_VERDICT.findall(text)
+    if loose:
+        score, reason = loose[-1]
+        return max(0.0, min(10.0, float(score))), reason.strip()
     return None, f"judge reply had no score: {text[:120]!r}"
 
 

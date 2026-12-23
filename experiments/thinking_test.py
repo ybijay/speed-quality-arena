@@ -1,11 +1,11 @@
 """Does lowering GLM 5.3 Flash's thinking setting already make it fast enough?
 
 Races the same model against itself at three settings (its default, "high" and "low") on the arena's
-tests, several times over, and totals up speed, tokens, cost and quality.
+tests, and totals up speed, tokens, cost and quality.
 
     uv run python experiments/thinking_test.py --plan     # show what would run; spends nothing
     uv run python experiments/thinking_test.py            # quick look: 2 tests x 3 repeats
-    uv run python experiments/thinking_test.py --full     # all 14 GenBench tests x 3 repeats
+    uv run python experiments/thinking_test.py --full     # all 14 GenBench tests, once each
 
 It stops before any race that could push spending past --budget, counting that race at its worst case.
 """
@@ -207,22 +207,25 @@ async def run(cfg: Config, tasks: list[Task], *, repeats: int, budget: float, fu
 def main() -> None:
     p = argparse.ArgumentParser(description="Race GLM 5.3 Flash against itself at three thinking settings.")
     p.add_argument("--full", action="store_true", help="all 14 GenBench tests instead of the quick two")
-    p.add_argument("--repeats", type=int, default=3)
-    p.add_argument("--budget", type=float, help="stop before spending could pass this many dollars (1.50 quick, 4 full)")
+    p.add_argument("--repeats", type=int, help="default 3 quick, 1 full: at temperature 0 the high and low settings "
+                   "often repeat the same answer word for word, so more tests tell you more than more repeats")
+    p.add_argument("--budget", type=float, help="stop before spending could pass this many dollars (1.50 quick, 3 full)")
     p.add_argument("--no-judge", action="store_true", help="rubric scores only; much cheaper, but coarser")
     p.add_argument("--plan", action="store_true", help="show what would run and stop; spends nothing")
     p.add_argument("--yes", action="store_true", help="don't ask before starting")
     args = p.parse_args()
+    if args.repeats is None:
+        args.repeats = 1 if args.full else 3
     if args.repeats < 1:
         p.error("--repeats must be at least 1")
-    budget = args.budget if args.budget is not None else (4.0 if args.full else 1.5)
+    budget = args.budget if args.budget is not None else (3.0 if args.full else 1.5)
     try:
         cfg, tasks = load_config(), load_tasks()
         specs = variants(cfg)
     except ConfigError as exc:
         p.error(str(exc))
     chosen = suite_tasks(tasks, "genbench") if args.full else [tasks[k] for k in QUICK_TESTS]
-    print(f"{MODEL} at {len(specs)} settings ({', '.join(SETTINGS)}): {len(chosen)} tests x {args.repeats} repeats = "
+    print(f"{MODEL} at {len(specs)} settings ({', '.join(SETTINGS)}): {len(chosen)} tests x {args.repeats} = "
           f"{len(chosen) * args.repeats * len(specs)} answers. Spending limit: ${budget:.2f}.")
     if args.plan:
         for t in chosen:
