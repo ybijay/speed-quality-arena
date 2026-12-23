@@ -94,6 +94,19 @@ def norm(text: str) -> str:
     return " ".join(text.replace("*", "").strip(" .:").lower().split())
 
 
+def task_key(text: str) -> str:
+    return " ".join(w for w in norm(text).split() if w not in ("a", "an", "the"))
+
+
+# "Security scan" for "Run a security scan" is the same task, so articles and a dropped first verb are forgiven.
+TASK_NAMES = {key: norm(t) for ts in STREAMS.values() for t in ts
+              for key in (task_key(t), task_key(t).split(" ", 1)[1])}
+
+
+def task_name(text: str) -> str:
+    return TASK_NAMES.get(task_key(text), norm(text))
+
+
 def nested(tokens: list) -> list[tuple[int, str]]:
     """Every bullet as (depth, text)."""
     out, depth = [], 0
@@ -112,7 +125,8 @@ def grade(case: dict, answer: str) -> dict[str, bool]:
     schedule, budget = pc.tables(under("Schedule")), pc.tables(under("Budget"))
     ordered = sorted(case["tasks"], key=lambda t: t["date"])
     want_rows = [[f"{t['date']:%b} {t['date'].day}".lower(), norm(t["task"]), norm(case["owners"][t["stream"]])] for t in ordered]
-    got_rows = [[norm(c) for c in row] for row in schedule[0][1:]] if len(schedule) == 1 else []
+    got_rows = [[task_name(c) if i == 1 else norm(c) for i, c in enumerate(row)]
+                for row in schedule[0][1:]] if len(schedule) == 1 else []
     sums = {s: sum(t["cost"] for t in case["tasks"] if t["stream"] == s) for s in case["owners"]}
     got_costs = {}
     if len(budget) == 1:
@@ -127,7 +141,7 @@ def grade(case: dict, answer: str) -> dict[str, bool]:
         if depth == 1:
             current = groups.setdefault(norm(item), [])
         elif depth == 2 and current is not None:
-            current.append(norm(item[3:]) if item.startswith("[ ] ") else "not a checkbox")
+            current.append(task_name(item[3:]) if item.startswith("[ ] ") else "not a checkbox")
         else:
             groups["nested too deep"] = []
     want_groups = {norm(s): sorted(norm(t["task"]) for t in case["tasks"] if t["stream"] == s) for s in case["owners"]}

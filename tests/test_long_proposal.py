@@ -65,3 +65,14 @@ ROWS = re.findall(r"^\| [A-Z][a-z]{2} \d+ .*\n", GOOD, re.MULTILINE)
 def test_each_fault_is_caught(text, check):
     assert text != GOOD
     assert check in missed(text)
+
+
+def test_shortened_task_names_are_forgiven():
+    names = [lp.norm(t) for ts in lp.STREAMS.values() for t in ts]
+    assert len(set(names)) == len(names) and {lp.task_name(t) for t in names} == set(names)
+    assert lp.task_name("Security scan") == "run a security scan"
+    assert lp.task_name("Shift rota") == "plan shift rota"
+    assert lp.task_name("Open project account") == "open a project account"
+    assert lp.task_name("Buy a boat") == "buy a boat"
+    shorter = GOOD.replace("Run a security scan", "Security scan")
+    assert shorter != GOOD and missed(shorter) == set()
