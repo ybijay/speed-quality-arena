@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
-import long_proposal as lp  # noqa: E402
+import plans as lp  # noqa: E402
 
 CASE = lp.make_case(1)
 
@@ -29,7 +29,7 @@ def missed(text, case=CASE):
 
 
 def test_perfect_plans_pass():
-    for seed in range(1, 60):
+    for seed in [*range(1, 60), *range(lp.TRAIN_FROM, lp.TRAIN_FROM + 200)]:
         case = lp.make_case(seed)
         assert missed(perfect(case), case) == set()
 
@@ -40,7 +40,7 @@ def test_cases_repeat_exactly_and_differ():
 
 
 def test_notes_hold_everything_needed():
-    for seed in range(1, 60):
+    for seed in [*range(1, 60), *range(lp.TRAIN_FROM, lp.TRAIN_FROM + 200)]:
         case = lp.make_case(seed)
         for t in case["tasks"]:
             assert t["task"].lower() in case["notes"].lower()
@@ -68,7 +68,7 @@ def test_each_fault_is_caught(text, check):
 
 
 def test_shortened_task_names_are_forgiven():
-    names = [lp.norm(t) for ts in lp.STREAMS.values() for t in ts]
+    names = [lp.norm(t) for ts in [*lp.STREAMS.values(), *lp.TRAIN_STREAMS.values()] for t in ts]
     assert len(set(names)) == len(names) and {lp.task_name(t) for t in names} == set(names)
     assert lp.task_name("Security scan") == "run a security scan"
     assert lp.task_name("Shift rota") == "plan shift rota"
@@ -76,3 +76,35 @@ def test_shortened_task_names_are_forgiven():
     assert lp.task_name("Buy a boat") == "buy a boat"
     shorter = GOOD.replace("Run a security scan", "Security scan")
     assert shorter != GOOD and missed(shorter) == set()
+
+
+def test_test_plans_have_not_changed_since_the_first_run():
+    import hashlib
+
+    text = "".join(lp.build_prompt(lp.make_case(seed)) for seed in range(1, 9))
+    assert hashlib.sha256(text.encode()).hexdigest() == "fcb5ec71a7e6762804ad82ab5d17ccabe6bde707a83484a222d9611a33922038"
+
+
+def test_practice_shares_nothing_with_the_tests():
+    flat = lambda streams: {t for ts in streams.values() for t in ts}  # noqa: E731
+    for test, train in [(lp.PROJECTS, lp.TRAIN_PROJECTS), (lp.PEOPLE, lp.TRAIN_PEOPLE), (lp.STREAMS, lp.TRAIN_STREAMS),
+                        (flat(lp.STREAMS), flat(lp.TRAIN_STREAMS)), (lp.TEST_LINES, lp.TRAIN_LINES), (lp.RISKS, lp.TRAIN_RISKS)]:
+        assert not set(test) & set(train)
+
+
+def test_reward_prefers_right_plans():
+    assert lp.reward(CASE, GOOD) == 1.0
+    assert 0 < lp.reward(CASE, GOOD.replace("- [ ]", "-")) < 0.5
+    assert lp.reward(CASE, "") <= 0.1
+
+
+def test_spending_limit_stops_the_run(tmp_path):
+    import asyncio
+
+    import proposal_check as pc
+    from fake_server import make_transport
+    from test_thinking import config
+
+    text = asyncio.run(pc.run(config(), [CASE], tmp_path, make_transport({"flash": GOOD}),
+                              build=lp.build_prompt, check=lp.grade, budget=0.01))
+    assert "Stopped after 0 of 1" in text

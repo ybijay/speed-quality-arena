@@ -19,17 +19,15 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from markdown_it import MarkdownIt
 
 from arena.client import stream_chat
-from arena.config import Config, load_config
+from arena.config import Config, ModelSpec, load_config
 from arena.race import RUNS_DIR
-from thinking_test import MODEL, SETTINGS, variants
+from md_read import FAKE_MARKS, MD, lists, parse_sections, tables
+from thinking_test import MODEL, variants
 
 CASES = json.loads((Path(__file__).parent / "proposal_cases.json").read_text(encoding="utf-8"))
-MD = MarkdownIt("commonmark").enable("table")
 TASK = re.compile(r"\[[ xX]\]\s+\S")
-FAKE_MARKS = re.compile(r"^\s*(?:[•●▪◦‣·☐☑✓✔□]|[-*+]\s*(?:[•●▪◦‣☐☑□]|\[\](?!\()))", re.MULTILINE)
 PLACEHOLDER = re.compile(r"\[(?:your|insert|name|date|company|amount|tbd|x+)\b[^\]]*\](?!\()|\bTBD\b|\blorem ipsum\b", re.IGNORECASE)
 MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)(\s?[kK]\b)?")
 
@@ -54,53 +52,6 @@ def build_prompt(case: dict) -> str:
 
 def has_total(case: dict) -> bool:
     return case["table"]["columns"] in (["Item", "Cost"], ["Site", "Racks"])
-
-
-def parse_sections(text: str) -> tuple[list[tuple[int, str]], dict[str, list]]:
-    """Every heading as (level, text), and the tokens found under each ## heading."""
-    tokens = MD.parse(text)
-    headings, sections, current = [], {}, None
-    for i, tok in enumerate(tokens):
-        if tok.type == "heading_open":
-            title = tokens[i + 1].content.strip().strip("*").strip()
-            headings.append((int(tok.tag[1]), title))
-            if tok.tag == "h2":
-                current = sections.setdefault(title, [])
-        elif current is not None:
-            current.append(tok)
-    return headings, sections
-
-
-def lists(tokens: list, kind: str) -> list[list[str]]:
-    """The top-level lists of one kind ("bullet" or "ordered"), each as its items' first lines."""
-    found, depth, items = [], 0, []
-    for i, tok in enumerate(tokens):
-        if tok.type in ("bullet_list_open", "ordered_list_open"):
-            depth += 1
-            if depth == 1:
-                items, wanted = [], tok.type.startswith(kind)
-        elif tok.type in ("bullet_list_close", "ordered_list_close"):
-            depth -= 1
-            if depth == 0 and wanted:
-                found.append(items)
-        elif tok.type == "list_item_open" and depth == 1:
-            following = next((t for t in tokens[i + 1:] if t.type in ("inline", "list_item_close")), None)
-            items.append(following.content if following is not None and following.type == "inline" else "")
-    return found
-
-
-def tables(tokens: list) -> list[list[list[str]]]:
-    out, row = [], []
-    for i, tok in enumerate(tokens):
-        if tok.type == "table_open":
-            out.append([])
-        elif tok.type == "tr_open":
-            row = []
-        elif tok.type in ("th_open", "td_open"):
-            row.append(tokens[i + 1].content.strip().strip("*").strip())
-        elif tok.type == "tr_close":
-            out[-1].append(row)
-    return out
 
 
 def money(text: str) -> set[float]:
@@ -147,7 +98,7 @@ def report(rows: list[dict], cost: float) -> str:
     lines = ["# Document check: GLM 5.3 Flash", "",
              "A document passes only if every check passes.", "",
              "| Setting | Passed | Seconds | Tokens | Failed checks |", "|---|---:|---:|---:|---|"]
-    for setting in SETTINGS:
+    for setting in dict.fromkeys(r["setting"] for r in rows):
         mine = [r for r in rows if r["setting"] == setting and not r["error"]]
         errors = sum(bool(r["error"]) for r in rows if r["setting"] == setting)
         misses = Counter(name for r in mine for name, ok in r["checks"].items() if not ok)
@@ -159,29 +110,43 @@ def report(rows: list[dict], cost: float) -> str:
     return "\n".join(lines + ["", f"Cost of the answers received: ${cost:.3f}."]) + "\n"
 
 
+def answer_ceiling(cfg: Config, spec: ModelSpec, messages: list[dict]) -> float:
+    """The most one answer can cost. A token is at least about two characters in these prompts."""
+    chars = sum(len(m["content"]) for m in messages)
+    return (chars / 2 * spec.price_in + (spec.max_tokens or cfg.run.max_tokens) * spec.price_out) / 1e6
+
+
 async def run(cfg: Config, cases: list[dict], folder: Path, transport: httpx.AsyncBaseTransport | None = None,
-              build=build_prompt, check=grade) -> str:
+              build=build_prompt, check=grade, specs: list[ModelSpec] | None = None, budget: float | None = None) -> str:
     folder.mkdir(parents=True, exist_ok=True)
+    specs = specs or variants(cfg)
     rows: list[dict] = []
-    cost = 0.0
+    cost, spent, text = 0.0, 0.0, ""  # spent counts a failed answer at its worst case, since it may be billed
     async with httpx.AsyncClient(timeout=cfg.run.timeout_s, transport=transport) as client:
         for n, case in enumerate(cases, 1):
-            print(f"{n}/{len(cases)} {case['id']} ...", flush=True)
             messages = [{"role": "user", "content": build(case)}]
+            ceilings = [answer_ceiling(cfg, s, messages) for s in specs]
+            if budget is not None and spent + sum(ceilings) > budget:
+                note = f"Stopped after {n - 1} of {len(cases)}: the next could have passed the ${budget:.2f} limit."
+                text = report(rows, cost) + "\n" + note + "\n"
+                break
+            print(f"{n}/{len(cases)} {case['id']} ...", flush=True)
             done = await asyncio.gather(*(stream_chat(
                 client, cfg.provider_for(s), s, messages, max_tokens=cfg.run.max_tokens,
-                temperature=cfg.run.temperature, timeout_s=cfg.run.timeout_s) for s in variants(cfg)))
-            for c in done:
+                temperature=cfg.run.temperature, timeout_s=cfg.run.timeout_s) for s in specs))
+            for c, ceiling in zip(done, ceilings):
                 checks = {} if c.error else check(case, c.answer)
                 missed = [k for k, ok in checks.items() if not ok]
                 print(f"    {c.label:8} {c.total_s:6.1f}s  " + (c.error or ("missed: " + ", ".join(missed) if missed else "passed")))
                 rows.append({"case": case["id"], "setting": c.label, "total_s": c.total_s, "tokens": c.completion_tokens,
                              "error": c.error, "checks": checks})
                 cost += c.cost_usd
+                spent += ceiling if c.error else c.cost_usd
                 (folder / f"{case['id']}_{c.label}.json").write_text(json.dumps(asdict(c), indent=2), encoding="utf-8")
             text = report(rows, cost)
             (folder / "rows.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
             (folder / "summary.md").write_text(text, encoding="utf-8")
+    (folder / "summary.md").write_text(text, encoding="utf-8")
     print(f"\n{text}\nSaved to {folder}")
     return text
 
