@@ -66,7 +66,7 @@ def test_rollout_grades_the_answer_for_its_own_seed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(rollout_mod, "single_turn_renderer_rollout", fake_rollout)
     monkeypatch.setattr(utils_mod, "build_renderer", lambda *a, **k: object())
-    setup = SimpleNamespace(tokenizer=None, tokenizer_id="t", sampler=SimpleNamespace(sample_with_prompt_tokens=None), sample_kwargs={})
+    setup = SimpleNamespace(tokenizer=Letters(), tokenizer_id="t", sampler=SimpleNamespace(sample_with_prompt_tokens=None), sample_kwargs={})
     samples = tmp_path / "samples.jsonl"
     score = asyncio.run(tp.make_rollout_fn(setup, samples=samples)(tp.row(plans.TRAIN_FROM)))
     assert 0 < score < 0.5
@@ -80,6 +80,8 @@ PLAN = "# Plan\n\n## Summary\nShort."
 @pytest.mark.parametrize("content, want", [
     (f"<think># Draft\n</think>{PLAN}", PLAN),  # raw text: the sampled tokens lacked the stop marker
     (f"# Draft</think>\n\n{PLAN}<|user|>", PLAN),
+    (f"<think>Hm.</think>{PLAN}<|assistant|>More.</think>{PLAN}", PLAN),  # ran on into a second plan
+    ([{"type": "thinking", "thinking": "Hm."}, {"type": "text", "text": f"{PLAN}<|assistant|>More.</think>{PLAN}"}], PLAN),
     ("<think>still thinking # Plan", ""),
     ("still thinking when the limit came", ""),
     ([{"type": "thinking", "thinking": "# Draft"}, {"type": "text", "text": "\n" + PLAN}], PLAN),
@@ -106,13 +108,40 @@ class Letters:
         return "".join(self.marks[t - 2_000_000] if t >= 2_000_000 else chr(t) for t in tokens)
 
 
-@pytest.mark.parametrize("ending", ["", "<|user|>"])
+@pytest.mark.parametrize("ending", ["", "<|user|>", "<|assistant|>", f"<|assistant|>more</think>{PLAN}<|user|>"])
 def test_the_real_renderer_with_and_without_the_stop_marker(ending):
     from training.renderer.glm5 import GLM53FlashRenderer
 
     renderer = GLM53FlashRenderer(Letters(), reasoning_effort="low")
     message, _ok = renderer.parse_response(Letters().encode(f"some # thinking</think>{PLAN}{ending}"))
     assert tp.answer_text(message) == PLAN
+
+
+def test_sampling_stops_at_every_turn_marker_and_keeps_only_the_first_plan(tmp_path):
+    """The cookbook's real renderer and rollout, with a sampler that ends its answer the way the model did."""
+    from training.renderer.glm5 import GLM53FlashRenderer
+
+    letters, sent = Letters(), {}
+
+    async def sampler(prompt, **kw):
+        sent.update(kw)
+        out = letters.encode(f"Hm.</think>{PLAN}<|assistant|>")
+        return [SimpleNamespace(prompt_len=len(prompt), full_tokens=[*prompt, *out], sampling_logprobs=[-0.1] * len(out),
+                                inference_logprobs=None, routing_matrices=None, finish_reason="stop", text="")]
+
+    samples = tmp_path / "samples.jsonl"
+    setup = SimpleNamespace(tokenizer=letters, tokenizer_id="t", sample_kwargs={"max_tokens": 99},
+                            sampler=SimpleNamespace(sample_with_prompt_tokens=sampler))
+    with pytest.MonkeyPatch.context() as mp:
+        import training.utils as utils_mod
+        import training.utils.rl.rollout.renderer as rollout_renderer
+        mp.setattr(utils_mod, "build_renderer", lambda *a, **k: GLM53FlashRenderer(letters, reasoning_effort="low"))
+        mp.setattr(rollout_renderer, "require_references", lambda refs: refs)
+        run = asyncio.run(tp.make_rollout_fn(setup, samples=samples)(tp.row(plans.TRAIN_FROM)))
+    assert sent["stop"] == tp.TURN_ENDS
+    entry = json.loads(samples.read_text())
+    assert entry["answer"] == PLAN and entry["stopped"]
+    assert run.segments[0].reward == entry["reward"]
 
 
 def test_promote_picks_the_final_checkpoint(monkeypatch):

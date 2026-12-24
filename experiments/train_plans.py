@@ -29,6 +29,8 @@ BASE_MODEL = "accounts/fireworks/models/glm-5p3-flash"
 TOKENIZER = "zai-org/GLM-5.3-Flash"
 RENDERER = "glm53_flash_low"  # adds the same line to the prompt as reasoning_effort "low" does when serving
 TIER = "free"
+TURN_ENDS = ["<|user|>", "<|observation|>", "<|assistant|>", "<|endoftext|>"]  # the API takes at most 4
+NEXT_TURN = re.compile("|".join(map(re.escape, TURN_ENDS)))
 PROGRESS_SEEDS = range(201, 233)  # watched during training; the before-and-after plans (101-200) stay unseen
 
 
@@ -48,13 +50,24 @@ def fully_right(_rows, runs) -> dict[str, float]:
 def answer_text(message) -> str:
     """The plan alone, as an app would receive it: no thinking, and nothing if the thinking never ended.
 
-    The renderer hands back the raw text, thinking included, when the sampled tokens lack the stop marker.
+    The renderer hands back the raw text, thinking included, when it finds none of its own stop markers.
+    Only the first turn counts: anything after a turn marker isn't part of the answer.
     """
     content = message["content"]
     if not isinstance(content, str):
-        return "".join(p["text"] for p in content if p["type"] == "text").strip()
-    _thinking, ended, answer = content.rpartition("</think>")
-    return re.sub(r"(<\|\w+\|>\s*)+$", "", answer).strip() if ended else ""
+        text = "".join(p["text"] for p in content if p["type"] == "text")
+        return NEXT_TURN.split(text)[0].strip()
+    _thinking, ended, answer = NEXT_TURN.split(content)[0].partition("</think>")
+    return answer.strip() if ended else ""
+
+
+def turn_ends(tokenizer) -> list[int]:
+    """The markers that end an answer. The renderer's own list lacks <|assistant|>, which the model often uses
+    here: without it, most answers in the first real run went on into a second plan."""
+    ids = [tokenizer.encode(mark, add_special_tokens=False) for mark in TURN_ENDS]
+    if any(len(i) != 1 for i in ids):
+        raise RuntimeError(f"{TOKENIZER} no longer has all of these as single tokens: {TURN_ENDS}")
+    return [i[0] for i in ids]
 
 
 def make_rollout_fn(setup, *, samples: Path | None = None):
@@ -63,13 +76,15 @@ def make_rollout_fn(setup, *, samples: Path | None = None):
     from training.utils.rl.rollout import single_turn_renderer_rollout
 
     renderer = build_renderer(setup.tokenizer, setup.tokenizer_id, RENDERER, load_image_processor=False)
+    stop = turn_ends(setup.tokenizer)
 
     async def score(item: dict, message, parsed: bool) -> float:
         case, answer = make_case(item["seed"]), answer_text(message)
         points = reward(case, answer)
         if samples:
+            stopped = parsed or bool(NEXT_TURN.search(str(message["content"])))
             failed = [name for name, ok in grade(case, answer).items() if not ok]
-            entry = {"seed": item["seed"], "reward": points, "failed": failed, "stopped": parsed, "answer": answer}
+            entry = {"seed": item["seed"], "reward": points, "failed": failed, "stopped": stopped, "answer": answer}
             with samples.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
         return points
@@ -78,7 +93,7 @@ def make_rollout_fn(setup, *, samples: Path | None = None):
         return await single_turn_renderer_rollout(
             item, renderer=renderer, sample_with_prompt_tokens=setup.sampler.sample_with_prompt_tokens,
             message_builder=lambda r: prepare_sampling_messages(r["messages"]), reward_fn=score,
-            sample_kwargs=setup.sample_kwargs, tokenizer=setup.tokenizer)
+            sample_kwargs=setup.sample_kwargs, tokenizer=setup.tokenizer, stop=stop)
 
     return rollout
 
@@ -148,8 +163,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--check", action="store_true", help="show the settings and one example; contacts nothing")
     p.add_argument("--smoke", action="store_true", help="a tiny run of 2 steps, to prove the setup works")
     p.add_argument("--model-id", help="keep the trained model on your account under this name")
+    p.add_argument("--close", metavar="SESSION", help="only close a training session that a stopped run left open")
     p.add_argument("--run-dir", type=Path, default=Path(f"plans_run_{time.strftime('%Y%m%d-%H%M%S')}"))
     args = p.parse_args(argv)
+    if args.close:
+        close_session(args.close)
+        print(f"Closed {args.close}")
+        return
     config = make_config(args.run_dir, smoke=args.smoke)
     print(f"{BASE_MODEL}, {TIER} tier: {config.max_rows} practice notes x {config.completions_per_prompt} plans each, "
           f"{config.max_rows // config.prompt_groups_per_step} training steps.")
