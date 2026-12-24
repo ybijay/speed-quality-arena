@@ -91,8 +91,9 @@ def make_config(run_dir: Path, *, smoke: bool):
         base_model=BASE_MODEL, tokenizer_model=TOKENIZER, training_tier=TIER,
         max_rows=8 if smoke else 256, prompt_groups_per_step=4 if smoke else 16, completions_per_prompt=4,
         min_group_size=2, max_concurrency_rollout_sample=32,
-        max_completion_tokens=4096,  # a plan takes about 1,300; a runaway answer is cut off and scores low
-        max_seq_len=8192, temperature=1.0, learning_rate=1e-4, lora_rank=16, lora_alpha=32, weight_decay=0.0,
+        # In the 80-plan "before" test 40 of the 42 right answers fit in 8,192 tokens, but only 22 fit in 4,096.
+        # An answer still thinking at the limit is graded as empty.
+        max_completion_tokens=8192, max_seq_len=12288, temperature=1.0, learning_rate=1e-4, lora_rank=16, lora_alpha=32, weight_decay=0.0,
         snapshot_prefix="plans", log_path=str(run_dir), metrics_file=str(run_dir / "metrics.jsonl"),
         wandb=WandBConfig(entity=None, project="plans"))
 
