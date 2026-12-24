@@ -3,7 +3,7 @@
     uv run python experiments/long_proposal.py --plan        # show one example and the limits; spends nothing
     uv run python experiments/long_proposal.py               # 8 plans at default, high and low
     uv run python experiments/long_proposal.py --before      # the "before" score: 100 other plans, default and low
-    uv run python experiments/long_proposal.py --before --trained accounts/ME/models/ID    # the "after" score
+    uv run python experiments/long_proposal.py --before --trained accounts/ME/models/ID    # the "after" score, on the 80 plans scored before
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from plans import build_prompt, grade, make_case
 
 FIRST_LOOK = range(1, 9)
 BEFORE_AFTER = range(101, 201)  # not looked at while the test or the training was being built
+SCORED_BEFORE = BEFORE_AFTER[:80]  # the "before" run reached its spending limit after 80, so "after" uses those
 
 
 def main() -> None:
@@ -36,7 +37,8 @@ def main() -> None:
         specs = [replace(s, label="trained, low", model=args.trained) for s in specs if s.label == "low"]
     elif args.before:
         specs = [s for s in specs if s.label != "high"]
-    cases = [make_case(seed) for seed in (BEFORE_AFTER if args.before else FIRST_LOOK)]
+    seeds = FIRST_LOOK if not args.before else SCORED_BEFORE if args.trained else BEFORE_AFTER
+    cases = [make_case(seed) for seed in seeds]
     print(f"{args.trained or pc.MODEL}: {len(cases)} long plans at {', '.join(s.label for s in specs)} = "
           f"{len(cases) * len(specs)} answers. Spending limit: ${args.budget:.2f}.")
     if args.plan:
