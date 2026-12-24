@@ -14,14 +14,16 @@ the better ones (reinforcement learning). The tier is fixed to "free": there's n
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plans import TRAIN_FROM, build_prompt, make_case, reward  # noqa: E402
+from plans import TRAIN_FROM, build_prompt, grade, make_case, reward  # noqa: E402
 
 BASE_MODEL = "accounts/fireworks/models/glm-5p3-flash"
 TOKENIZER = "zai-org/GLM-5.3-Flash"
@@ -43,21 +45,39 @@ def fully_right(_rows, runs) -> dict[str, float]:
             "eval/samples": float(len(rewards))}
 
 
-def make_rollout_fn(setup):
-    """One plan per call, graded against the answer its seed gives."""
-    from training.renderer import get_text_content
+def answer_text(message) -> str:
+    """The plan alone, as an app would receive it: no thinking, and nothing if the thinking never ended.
+
+    The renderer hands back the raw text, thinking included, when the sampled tokens lack the stop marker.
+    """
+    content = message["content"]
+    if not isinstance(content, str):
+        return "".join(p["text"] for p in content if p["type"] == "text").strip()
+    _thinking, ended, answer = content.rpartition("</think>")
+    return re.sub(r"(<\|\w+\|>\s*)+$", "", answer).strip() if ended else ""
+
+
+def make_rollout_fn(setup, *, samples: Path | None = None):
+    """One plan per call, graded against the answer its seed gives, and kept in the samples file."""
     from training.utils import build_renderer, prepare_sampling_messages
     from training.utils.rl.rollout import single_turn_renderer_rollout
 
     renderer = build_renderer(setup.tokenizer, setup.tokenizer_id, RENDERER, load_image_processor=False)
 
-    async def grade(item: dict, message, _parsed: bool) -> float:
-        return reward(make_case(item["seed"]), get_text_content(message))
+    async def score(item: dict, message, parsed: bool) -> float:
+        case, answer = make_case(item["seed"]), answer_text(message)
+        points = reward(case, answer)
+        if samples:
+            failed = [name for name, ok in grade(case, answer).items() if not ok]
+            entry = {"seed": item["seed"], "reward": points, "failed": failed, "stopped": parsed, "answer": answer}
+            with samples.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry) + "\n")
+        return points
 
     async def rollout(item: dict):
         return await single_turn_renderer_rollout(
             item, renderer=renderer, sample_with_prompt_tokens=setup.sampler.sample_with_prompt_tokens,
-            message_builder=lambda r: prepare_sampling_messages(r["messages"]), reward_fn=grade,
+            message_builder=lambda r: prepare_sampling_messages(r["messages"]), reward_fn=score,
             sample_kwargs=setup.sample_kwargs, tokenizer=setup.tokenizer)
 
     return rollout
@@ -113,7 +133,7 @@ def train(run_dir: Path, *, smoke: bool) -> dict:
         progress("run_started", method="rl", base_model=BASE_MODEL, run_id=run_dir.name)
         try:
             result = async_rl_loop_serverless.main(
-                config, rollout_fn_factory=make_rollout_fn, dynamic_filter_fn=has_reward_variance,
+                config, rollout_fn_factory=functools.partial(make_rollout_fn, samples=run_dir / "samples.jsonl"), dynamic_filter_fn=has_reward_variance,
                 evaluation_fn=evaluation, evaluation_interval=1 if smoke else 4, rows=practice, progress_fn=progress)
         except BaseException as exc:
             progress_stop(progress, exc)

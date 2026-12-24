@@ -54,8 +54,7 @@ def test_train_passes_practice_rows_and_saves_the_result(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "result.json").read_text())["steps"] == 2
 
 
-def test_rollout_grades_the_answer_for_its_own_seed(monkeypatch):
-    import training.renderer as renderer_mod
+def test_rollout_grades_the_answer_for_its_own_seed(tmp_path, monkeypatch):
     import training.utils as utils_mod
     import training.utils.rl.rollout as rollout_mod
 
@@ -63,15 +62,57 @@ def test_rollout_grades_the_answer_for_its_own_seed(monkeypatch):
 
     async def fake_rollout(item, **kw):
         captured["messages"] = kw["message_builder"](item)
-        return await kw["reward_fn"](item, {"role": "assistant", "content": "# Nothing useful"}, True)
+        return await kw["reward_fn"](item, {"role": "assistant", "content": "Hm.</think># Nothing useful"}, True)
 
     monkeypatch.setattr(rollout_mod, "single_turn_renderer_rollout", fake_rollout)
     monkeypatch.setattr(utils_mod, "build_renderer", lambda *a, **k: object())
-    assert renderer_mod.get_text_content({"role": "assistant", "content": "x"}) == "x"
     setup = SimpleNamespace(tokenizer=None, tokenizer_id="t", sampler=SimpleNamespace(sample_with_prompt_tokens=None), sample_kwargs={})
-    score = asyncio.run(tp.make_rollout_fn(setup)(tp.row(plans.TRAIN_FROM)))
+    samples = tmp_path / "samples.jsonl"
+    score = asyncio.run(tp.make_rollout_fn(setup, samples=samples)(tp.row(plans.TRAIN_FROM)))
     assert 0 < score < 0.5
+    assert json.loads(samples.read_text())["reward"] == score
     assert captured["messages"][-1]["content"] == plans.build_prompt(plans.make_case(plans.TRAIN_FROM))
+
+
+PLAN = "# Plan\n\n## Summary\nShort."
+
+
+@pytest.mark.parametrize("content, want", [
+    (f"<think># Draft\n</think>{PLAN}", PLAN),  # raw text: the sampled tokens lacked the stop marker
+    (f"# Draft</think>\n\n{PLAN}<|user|>", PLAN),
+    ("<think>still thinking # Plan", ""),
+    ("still thinking when the limit came", ""),
+    ([{"type": "thinking", "thinking": "# Draft"}, {"type": "text", "text": "\n" + PLAN}], PLAN),
+])
+def test_only_the_plan_is_graded(content, want):
+    assert tp.answer_text({"role": "assistant", "content": content}) == want
+
+
+class Letters:
+    """A stand-in tokenizer: one token per character, plus GLM's markers."""
+
+    marks = ["<|user|>", "<|observation|>", "<|endoftext|>", "<|assistant|>", "<|system|>", "<think>", "</think>",
+             "<|image|>", "<|begin_of_image|>", "<|end_of_image|>", "[gMASK]", "<sop>"]
+
+    def encode(self, text, add_special_tokens=False, **_):
+        out = []
+        while text:
+            mark = next((m for m in self.marks if text.startswith(m)), None)
+            out.append(2_000_000 + self.marks.index(mark) if mark else ord(text[0]))
+            text = text[len(mark or "x"):]
+        return out
+
+    def decode(self, tokens, **_):
+        return "".join(self.marks[t - 2_000_000] if t >= 2_000_000 else chr(t) for t in tokens)
+
+
+@pytest.mark.parametrize("ending", ["", "<|user|>"])
+def test_the_real_renderer_with_and_without_the_stop_marker(ending):
+    from training.renderer.glm5 import GLM53FlashRenderer
+
+    renderer = GLM53FlashRenderer(Letters(), reasoning_effort="low")
+    message, _ok = renderer.parse_response(Letters().encode(f"some # thinking</think>{PLAN}{ending}"))
+    assert tp.answer_text(message) == PLAN
 
 
 def test_promote_picks_the_final_checkpoint(monkeypatch):
